@@ -7,6 +7,8 @@ Flow:
                --(enough / retries used)--> analyse -> brief -> END
 """
 
+import re
+
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
@@ -16,14 +18,44 @@ from .brief import build_brief
 from .config import get_llm
 from .schemas import HiringRequest, Posting, RunNotes, SearchPlan
 from .state import ScoutState
-from .tools import JobsAPIError, dedupe, search_jobs
+from .tools import JobsAPIError, dedupe, filter_relevant, search_jobs
 
 MIN_POSTINGS = 20      # below this we broaden and retry
 MAX_RETRIES = 2        # brief requirement: at most 2 broaden attempts
 
 # Roles too vague to search well without asking first.
 VAGUE_ROLES = {"engineer", "developer", "manager", "analyst", "consultant",
-               "specialist", "executive", "professional"}
+               "specialist", "executive", "professional", "job", "work",
+               "employee", "staff", "person", "candidate", "associate",
+               "officer", "helper", "worker", "lead", "head"}
+# Real role acronyms with no vowel — never call these gibberish.
+KNOWN_ACRONYMS = {"sde", "hr", "qa", "ml", "ai", "pm", "cto", "ceo",
+                  "seo", "ui", "ux", "ios", "sql", "etl", "sre", "devops"}
+
+
+def _looks_like_gibberish(text: str) -> bool:
+    """True for 'g', 'xyz', 'asdfgh', 'aaaa' — not a searchable word.
+
+    A word passes if it is a known acronym, or has a vowel without a
+    long consonant run (keyboard mashing). Multi-word text passes if
+    any word passes, so 'SQL Developer' / 'ML Engineer' are fine.
+    """
+    words = re.findall(r"[a-z]+", text.lower())
+    if not words:
+        return True
+    if sum(len(w) for w in words) < 3:
+        return True
+    for word in words:
+        if word in KNOWN_ACRONYMS:
+            return False
+        if len(set(word)) == 1 and len(word) > 2:
+            continue  # 'aaaa'
+        if not re.search(r"[aeiou]", word):
+            continue  # 'xyz', 'bcdfg'
+        if re.search(r"[^aeiou]{5,}", word):
+            continue  # 'asdfgh' keyboard mash
+        return False
+    return True
 # Locations that are regions/states, not a searchable city.
 BROAD_LOCATIONS = {"texas", "california", "india", "usa", "united states",
                    "remote", "anywhere"}
@@ -63,12 +95,29 @@ def assess_clarity(state: ScoutState) -> dict:
     if not request.role:
         questions.append("Which role are you hiring for "
                          "(e.g. Frontend Developer, Data Analyst)?")
-    elif request.role.lower() in VAGUE_ROLES:
+    elif _looks_like_gibberish(request.role):
         questions.append(
-            f"'{request.role}' is broad — which kind exactly "
-            "(e.g. software, data, civil, mechanical)?")
+            f"'{request.role}' doesn't look like a role — which role "
+            "are you hiring for (e.g. Frontend Developer, Data Analyst)?")
+    elif request.role.lower() in VAGUE_ROLES:
+        if request.role.lower() in ("engineer", "developer", "manager",
+                                    "analyst", "consultant", "specialist",
+                                    "executive", "professional"):
+            # Answer refines the title: "Software" + "Engineer".
+            questions.append(
+                f"'{request.role}' is broad — which kind exactly "
+                "(e.g. software, data, civil, mechanical)?")
+        else:
+            # 'job'/'work'/... carry no title to refine: answer replaces it.
+            questions.append(
+                f"'{request.role}' is too broad — which role exactly "
+                "are you hiring for (e.g. Frontend Developer)?")
     if not request.location:
         questions.append("Which city or region should we search?")
+    elif _looks_like_gibberish(request.location):
+        questions.append(
+            f"'{request.location}' doesn't look like a place — which city "
+            "or region should we search?")
     elif request.location.lower() in BROAD_LOCATIONS:
         questions.append(
             f"'{request.location}' is a large area — which city should "
@@ -183,7 +232,19 @@ def fetch(state: ScoutState) -> dict:
         errors.append(f"Fetch failed for '{variant}': {exc}")
 
     unique = dedupe(gathered)
-    return {"postings": unique,
+    # Relevance gate: the API keyword-matches loosely (a search for a
+    # nonsense/short term returns unrelated postings), so keep only
+    # postings that actually mention the requested role. Filtered-out
+    # postings are noted, never silently counted in the brief.
+    relevant = filter_relevant(unique, state["request"].role)
+    assumptions = list(state.get("assumptions", []))
+    dropped = len(unique) - len(relevant)
+    if dropped and not any("unrelated" in a for a in assumptions):
+        assumptions.append(
+            f"Dropped {dropped} posting(s) that did not mention the "
+            f"requested role '{state['request'].role}'.")
+    unique = relevant
+    return {"postings": unique, "assumptions": assumptions,
             "fetch_attempts": state.get("fetch_attempts", 0) + 1,
             "fetch_errors": errors,
             "enough_postings": len(unique) >= MIN_POSTINGS}

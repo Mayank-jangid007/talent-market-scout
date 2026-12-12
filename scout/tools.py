@@ -6,6 +6,8 @@ argument types, then chooses the arguments itself (tool calling). The same
 function can also be invoked directly in code when no LLM is available.
 """
 
+import re
+
 import requests
 from langchain_core.tools import tool
 
@@ -105,3 +107,57 @@ def dedupe(postings: list[Posting]) -> list[Posting]:
         seen_keys.add(key)
         unique.append(p)
     return unique
+
+
+# Words that describe level/mode, not the role itself.
+_NON_ROLE_WORDS = {"senior", "junior", "mid", "lead", "principal", "staff",
+                   "remote", "hybrid", "onsite", "the", "and", "for"}
+
+
+def _role_keywords(role: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9+#]+", role.lower())
+            if len(w) >= 3 and w not in _NON_ROLE_WORDS]
+
+
+def _word_matches(keyword: str, words: list[str]) -> bool:
+    """Match a keyword against title/description words, stem-tolerant:
+    'developer' matches 'development', 'analyst' matches 'analysts'."""
+    stem = keyword[:6] if len(keyword) >= 6 else keyword.rstrip("s")
+    return any(w == keyword or w.startswith(stem) for w in words)
+
+
+_GENERIC_TITLES = {"developer", "engineer", "analyst", "manager",
+                   "designer", "consultant", "specialist", "executive",
+                   "architect", "administrator", "scientist"}
+_SYNONYMS = {"frontend": ["frontend", "front"], "backend": ["backend", "back"],
+             "fullstack": ["fullstack", "full"]}
+
+
+def filter_relevant(postings: list[Posting], role: str) -> list[Posting]:
+    """Keep postings that actually mention the requested role.
+
+    A generic title word alone is not enough: for "Frontend Developer"
+    a "Backend Development Lead" posting is unrelated, so when the role
+    has a specific keyword (frontend, data, software...) the title must
+    match that, or the description must mention every role keyword.
+    With no usable keywords (clarity check pauses first) all are kept.
+    """
+    keywords = _role_keywords(role)
+    if not keywords:
+        return postings
+    specific = [k for k in keywords if k not in _GENERIC_TITLES] or keywords
+
+    def matches(keyword, words):
+        return any(_word_matches(v, words)
+                   for v in _SYNONYMS.get(keyword, [keyword]))
+
+    kept = []
+    for p in postings:
+        title_words = re.findall(r"[a-z0-9+#]+", p.title.lower())
+        if any(matches(k, title_words) for k in specific):
+            kept.append(p)
+            continue
+        desc_words = re.findall(r"[a-z0-9+#]+", p.description.lower())
+        if all(matches(k, desc_words) for k in keywords):
+            kept.append(p)
+    return kept

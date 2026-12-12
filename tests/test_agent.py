@@ -215,3 +215,48 @@ console.log('ok');
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert "ok" in out.stdout
+
+
+def test_garbage_role_pauses_not_brief():
+    """Regression: role 'g' live produced a 49-posting brief. Short /
+    gibberish roles must pause with clarifying questions instead."""
+    from fastapi.testclient import TestClient
+    from scout.web import app
+    client = TestClient(app)
+    for role in ("g", "ab", "xyz", "asdfgh", "aaaa", "job"):
+        paused = client.post("/api/run", json={
+            "role": role, "location": "gurgaon", "mock": True}).json()
+        assert paused["status"] == "paused", role
+        assert any("which role" in q.lower() for q in paused["questions"]), role
+    # Answering with a real role resumes to a brief for that role.
+    paused = client.post("/api/run", json={
+        "role": "g", "location": "gurgaon", "mock": True}).json()
+    done = client.post("/api/resume", json={
+        "thread_id": paused["thread_id"],
+        "answers": ["Frontend Developer", "mid"]}).json()
+    assert done["status"] == "done"
+    assert done["brief"]["role"] == "Frontend Developer"
+
+
+def test_acronym_roles_do_not_pause():
+    for role in ("SDE", "ML Engineer", "SQL Developer", "Data Analyst"):
+        result = run(HiringRequest(role=role, location="Bangalore"),
+                     mock=True)
+        assert result["clarifying_questions"] == [], role
+
+
+def test_relevance_filter_drops_unrelated():
+    from scout.tools import filter_relevant
+    postings = [
+        Posting(id="1", title="Frontend Developer", company="A",
+                location="Gurgaon", description="React apps"),
+        Posting(id="2", title="Sales Executive", company="B",
+                location="Gurgaon", description="Sell things"),
+        Posting(id="3", title="UI Engineer", company="C",
+                location="Gurgaon",
+                description="Frontend developer wanted for web UI"),
+        Posting(id="4", title="Backend Development Lead", company="D",
+                location="Gurgaon", description="APIs"),
+    ]
+    kept = filter_relevant(postings, "Frontend Developer")
+    assert [p.id for p in kept] == ["1", "3"]
