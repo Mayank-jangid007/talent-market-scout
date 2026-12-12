@@ -1,0 +1,275 @@
+"""The LangGraph agent: nodes, edges and the two routing decisions.
+
+Flow:
+  intake -> assess_clarity --(ambiguous)--> clarify [PAUSE: interrupt()]
+                          --(clear)-------> plan -> fetch -> check_enough
+  check_enough --(too few, retries left)--> broaden -> fetch (loop, max 2)
+               --(enough / retries used)--> analyse -> brief -> END
+"""
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+
+from .analysis import analyse
+from .brief import build_brief
+from .config import get_llm
+from .schemas import HiringRequest, Posting, RunNotes, SearchPlan
+from .state import ScoutState
+from .tools import JobsAPIError, dedupe, search_jobs
+
+MIN_POSTINGS = 20      # below this we broaden and retry
+MAX_RETRIES = 2        # brief requirement: at most 2 broaden attempts
+
+# Roles too vague to search well without asking first.
+VAGUE_ROLES = {"engineer", "developer", "manager", "analyst", "consultant",
+               "specialist", "executive", "professional"}
+# Locations that are regions/states, not a searchable city.
+BROAD_LOCATIONS = {"texas", "california", "india", "usa", "united states",
+                   "remote", "anywhere"}
+# Country guess from well-known locations (Adzuna needs a country code).
+COUNTRY_HINTS = {
+    "bangalore": "in", "bengaluru": "in", "mumbai": "in", "delhi": "in",
+    "hyderabad": "in", "pune": "in", "chennai": "in", "india": "in",
+    "texas": "us", "new york": "us", "california": "us", "austin": "us",
+    "london": "gb",
+}
+
+
+def guess_country(request: HiringRequest) -> str:
+    if request.country:
+        return request.country
+    return COUNTRY_HINTS.get(request.location.strip().lower(), "in")
+
+
+# ---------------------------------------------------------------- nodes
+
+def intake(state: ScoutState) -> dict:
+    """Step 1: normalise the request and start clean counters."""
+    request = state["request"]
+    request.role = request.role.strip()
+    request.location = request.location.strip()
+    return {"request": request, "fetch_attempts": 0, "postings": [],
+            "fetch_errors": [], "assumptions": [],
+            "clarifying_questions": [], "clarifying_answers": []}
+
+
+def assess_clarity(state: ScoutState) -> dict:
+    """Decide if the request is clear enough, and draft questions if not."""
+    request = state["request"]
+    questions = []
+    if request.role.lower() in VAGUE_ROLES or len(request.role.split()) == 1 \
+            and request.role.lower() in VAGUE_ROLES:
+        questions.append(
+            f"'{request.role}' is broad — which kind exactly "
+            "(e.g. software, data, civil, mechanical)?")
+    if request.location.lower() in BROAD_LOCATIONS:
+        questions.append(
+            f"'{request.location}' is a large area — which city should "
+            "we focus on, or should we search the whole region?")
+    if not request.seniority and questions:
+        questions.append("What seniority level (junior / mid / senior)?")
+    return {"needs_clarification": bool(questions),
+            "clarifying_questions": questions[:3]}
+
+
+def clarify(state: ScoutState) -> dict:
+    """Step 2 (human-in-the-loop): pause the graph and ask the user.
+
+    interrupt() freezes the run here; the checkpointer saves the state.
+    When the caller resumes with Command(resume=answers), execution
+    continues from this exact line with `answers` as the return value.
+    """
+    answers = interrupt({
+        "questions": state["clarifying_questions"],
+        "message": "Please answer these so I can search precisely.",
+    })
+    if isinstance(answers, str):
+        answers = [answers]
+    request = state["request"]
+    assumptions = list(state.get("assumptions", []))
+    # Fold answers back into the request in a simple, explainable way:
+    # answer 1 refines the role, answer 2 the location, answer 3 seniority.
+    # Vague answers are kept as assumptions instead of crashing the run.
+    questions = state["clarifying_questions"]
+    for question, answer in zip(questions, answers):
+        answer = (answer or "").strip()
+        if not answer:
+            assumptions.append(f"No answer to '{question}'; searched as-is.")
+            continue
+        if "which kind" in question:
+            request.role = f"{answer} {request.role}" \
+                if answer.lower() not in request.role.lower() else answer
+        elif "which city" in question:
+            if answer.lower() not in ("whole region", "all", "anywhere"):
+                request.location = answer
+            else:
+                assumptions.append("User chose whole-region search.")
+        elif "seniority" in question:
+            request.seniority = answer
+    return {"request": request, "clarifying_answers": list(answers),
+            "assumptions": assumptions}
+
+
+def plan(state: ScoutState) -> dict:
+    """Step 3a: draft the search plan (title variants + target count)."""
+    request = state["request"]
+    variants = [request.role]
+    if request.seniority:
+        variants.append(f"{request.seniority} {request.role}")
+    return {"plan": SearchPlan(
+        title_variants=variants,
+        location=request.location,
+        country=guess_country(request),
+        max_days_old=30,
+        target_postings=50,
+    )}
+
+
+def fetch(state: ScoutState) -> dict:
+    """Step 3b: gather postings via the jobs tool, then dedupe.
+
+    With an LLM, the tool is bound to the model and the model chooses the
+    search arguments (tool calling). Without one — or if the model does
+    not call the tool — we invoke the same tool directly with plan values.
+    API failures are recorded, never raised: the brief must still happen.
+    """
+    plan_ = state["plan"]
+    errors = list(state.get("fetch_errors", []))
+    gathered: list[Posting] = list(state.get("postings", []))
+    llm = get_llm()
+
+    for variant in plan_.title_variants:
+        try:
+            if llm:
+                bound = llm.bind_tools([search_jobs])
+                reply = bound.invoke(
+                    f"Search jobs for title '{variant}' in "
+                    f"'{plan_.location}' (country {plan_.country}, "
+                    f"last {plan_.max_days_old} days). Use the tool once.")
+                calls = getattr(reply, "tool_calls", []) or []
+                if calls:
+                    raw = search_jobs.invoke(calls[0]["args"])
+                else:  # model declined to call: fall back to plan values
+                    raw = search_jobs.invoke({
+                        "what": variant, "where": plan_.location,
+                        "country": plan_.country,
+                        "max_days_old": plan_.max_days_old})
+            else:
+                raw = search_jobs.invoke({
+                    "what": variant, "where": plan_.location,
+                    "country": plan_.country,
+                    "max_days_old": plan_.max_days_old})
+            gathered.extend(Posting(**r) for r in raw)
+            # API budget guard: one good page is enough evidence, so do
+            # not spend extra (rate-limited) calls on more title variants.
+            if len(dedupe(gathered)) >= MIN_POSTINGS:
+                break
+        except JobsAPIError as exc:
+            errors.append(str(exc))
+        except Exception as exc:  # LLM/tool hiccup: note it, keep going
+            errors.append(f"Fetch failed for '{variant}': {exc}")
+
+    unique = dedupe(gathered)
+    return {"postings": unique,
+            "fetch_attempts": state.get("fetch_attempts", 0) + 1,
+            "fetch_errors": errors,
+            "enough_postings": len(unique) >= MIN_POSTINGS}
+
+
+def broaden(state: ScoutState) -> dict:
+    """Widen the search before a retry: older postings, shorter title,
+    then drop the city filter. Each retry broadens one more notch."""
+    plan_ = state["plan"]
+    attempt = state.get("fetch_attempts", 1)
+    assumptions = list(state.get("assumptions", []))
+    if attempt == 1:
+        plan_.max_days_old = 60
+        # Shorter title variant catches more postings ("Data Analyst" -> "Analyst")
+        words = plan_.title_variants[0].split()
+        if len(words) > 1:
+            plan_.title_variants.append(words[-1])
+        assumptions.append("Few postings: widened to 60 days and a shorter title.")
+    else:
+        plan_.location = ""  # whole-country search
+        plan_.max_days_old = 90
+        assumptions.append("Still few postings: searched the whole country, 90 days.")
+    return {"plan": plan_, "assumptions": assumptions}
+
+
+def analyse_node(state: ScoutState) -> dict:
+    """Step 4: compute demand / compensation / skills (batched)."""
+    return {"stats": analyse(state.get("postings", []), llm=get_llm())}
+
+
+def brief_node(state: ScoutState) -> dict:
+    """Step 5: build the structured brief with honest run notes."""
+    assumptions = list(state.get("assumptions", []))
+    if not state.get("enough_postings"):
+        assumptions.append(
+            f"Only {len(state.get('postings', []))} postings found after "
+            f"{state.get('fetch_attempts', 0)} attempt(s); brief is directional.")
+    assumptions.extend(state.get("fetch_errors", []))
+    request = state["request"]
+    if not request.country and state.get("plan"):
+        request.country = state["plan"].country  # for currency labelling
+    notes = RunNotes(
+        questions_asked=state.get("clarifying_questions", []),
+        answers_given=state.get("clarifying_answers", []),
+        postings_analysed=len(state.get("postings", [])),
+        assumptions=assumptions,
+    )
+    return {"brief": build_brief(request, state["stats"], notes,
+                                 llm=get_llm())}
+
+
+# ------------------------------------------------------------- routing
+
+def route_after_clarity(state: ScoutState) -> str:
+    """Conditional edge 1: pause to clarify, or go straight to planning."""
+    return "clarify" if state.get("needs_clarification") else "plan"
+
+
+def route_after_fetch(state: ScoutState) -> str:
+    """Conditional edge 2: analyse now, or broaden and fetch again (max 2)."""
+    attempts = state.get("fetch_attempts", 0)
+    if state.get("enough_postings") or attempts > MAX_RETRIES:
+        return "analyse"
+    return "broaden"
+
+
+def _checkpointer():
+    """MemorySaver that knows our Pydantic models (for pause/resume)."""
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    allowed = [("scout.schemas", name) for name in (
+        "HiringRequest", "SearchPlan", "Posting", "MarketStats",
+        "MarketBrief", "Insight", "Recommendations", "RunNotes",
+        "SkillCount", "Confidence", "Outlook")]
+    return MemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=allowed))
+
+
+def build_graph(checkpointer=None):
+    """Assemble and compile the graph. MemorySaver keeps paused state."""
+    graph = StateGraph(ScoutState)
+    graph.add_node("intake", intake)
+    graph.add_node("assess_clarity", assess_clarity)
+    graph.add_node("clarify", clarify)
+    graph.add_node("plan", plan)
+    graph.add_node("fetch", fetch)
+    graph.add_node("broaden", broaden)
+    graph.add_node("analyse", analyse_node)
+    graph.add_node("brief", brief_node)
+
+    graph.add_edge(START, "intake")
+    graph.add_edge("intake", "assess_clarity")
+    graph.add_conditional_edges("assess_clarity", route_after_clarity,
+                                {"clarify": "clarify", "plan": "plan"})
+    graph.add_edge("clarify", "plan")
+    graph.add_edge("plan", "fetch")
+    graph.add_conditional_edges("fetch", route_after_fetch,
+                                {"broaden": "broaden", "analyse": "analyse"})
+    graph.add_edge("broaden", "fetch")   # the retry loop
+    graph.add_edge("analyse", "brief")
+    graph.add_edge("brief", END)
+    return graph.compile(checkpointer=checkpointer or _checkpointer())

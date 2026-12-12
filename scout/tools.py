@@ -1,0 +1,97 @@
+"""The jobs API exposed as a LangChain tool.
+
+`search_jobs` is decorated with @tool, which turns a normal Python function
+into a tool the LLM can decide to call: the model reads the docstring and
+argument types, then chooses the arguments itself (tool calling). The same
+function can also be invoked directly in code when no LLM is available.
+"""
+
+import requests
+from langchain_core.tools import tool
+
+from .config import adzuna_credentials
+from .schemas import Posting
+
+ADZUNA_BASE = "https://api.adzuna.com/v1/api/jobs"
+
+
+class JobsAPIError(Exception):
+    """Raised when the jobs API fails; the graph catches it and continues."""
+
+
+def _normalise(raw: dict) -> Posting:
+    """Convert one raw Adzuna result into our Posting model."""
+    salary_min = raw.get("salary_min")
+    salary_max = raw.get("salary_max")
+    # Adzuna sometimes returns monthly figures for Indian postings; anything
+    # implausibly small for an annual salary is treated as monthly.
+    for name in ("salary_min", "salary_max"):
+        value = raw.get(name)
+        if value and 0 < value < 10000:
+            raw[name] = value * 12
+    return Posting(
+        id=str(raw.get("id", "")),
+        title=raw.get("title", "").replace("<strong>", "").replace("</strong>", ""),
+        company=(raw.get("company") or {}).get("display_name", "Unknown"),
+        location=(raw.get("location") or {}).get("display_name", ""),
+        description=raw.get("description", ""),
+        salary_min=raw.get("salary_min"),
+        salary_max=raw.get("salary_max"),
+        salary_predicted=str(raw.get("salary_is_predicted", "0")) == "1",
+        created=raw.get("created"),
+        url=raw.get("redirect_url", ""),
+    )
+
+
+def fetch_adzuna(what: str, where: str, country: str = "in",
+                 max_days_old: int = 30, results: int = 50) -> list[Posting]:
+    """Call the Adzuna search API once and return normalised postings."""
+    app_id, app_key = adzuna_credentials()
+    if not (app_id and app_key):
+        raise JobsAPIError("Adzuna keys missing: set ADZUNA_APP_ID/ADZUNA_APP_KEY in .env")
+    url = f"{ADZUNA_BASE}/{country}/search/1"
+    params = {
+        "app_id": app_id,
+        "app_key": app_key,
+        "what": what,
+        "where": where,
+        "results_per_page": min(results, 50),  # Adzuna page cap
+        "max_days_old": max_days_old,
+        "sort_by": "date",
+        "content-type": "application/json",
+    }
+    try:
+        response = requests.get(url, params=params, timeout=20)
+        response.raise_for_status()
+    except requests.Timeout:
+        raise JobsAPIError("Adzuna request timed out")
+    except requests.HTTPError as exc:
+        # 429 = rate limit; surface it, the graph will note it and continue
+        raise JobsAPIError(f"Adzuna HTTP {exc.response.status_code}")
+    except requests.RequestException as exc:
+        raise JobsAPIError(f"Adzuna request failed: {exc}")
+    return [_normalise(r) for r in response.json().get("results", [])]
+
+
+@tool
+def search_jobs(what: str, where: str, country: str = "in",
+                max_days_old: int = 30) -> list[dict]:
+    """Search real job postings. `what` is the job title/keywords,
+    `where` is the city or region, `country` is a 2-letter code
+    (in, us, gb, ...), `max_days_old` limits posting age."""
+    postings = fetch_adzuna(what, where, country, max_days_old)
+    return [p.model_dump() for p in postings]
+
+
+def dedupe(postings: list[Posting]) -> list[Posting]:
+    """Remove duplicates: same id, or same title+company+location."""
+    seen_ids, seen_keys, unique = set(), set(), []
+    for p in postings:
+        key = (p.title.strip().lower(), p.company.strip().lower(),
+               p.location.strip().lower())
+        if p.id in seen_ids or key in seen_keys:
+            continue
+        seen_ids.add(p.id)
+        seen_keys.add(key)
+        unique.append(p)
+    return unique

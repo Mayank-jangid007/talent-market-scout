@@ -1,0 +1,133 @@
+{
+  "role": "Software Engineer",
+  "location": "Austin",
+  "summary": "The Software Engineer market in Austin shows 47 relevant open postings. Hiring outlook is competitive: 47 open postings across many employers; candidates have options, pay and ad quality matter.",
+  "insights": [
+    {
+      "text": "47 relevant postings found, 47 posted in the last 7 days; top hiring employers: Oracle, Oracle Corporation, Maximus.",
+      "confidence": "Medium",
+      "postings_behind_it": 47
+    },
+    {
+      "text": "Median advertised pay is USD 166,375 per year (middle 50%: USD 153,750\u2013USD 185,400); 21.3% of postings disclose pay.",
+      "confidence": "Low",
+      "postings_behind_it": 10
+    },
+    {
+      "text": "Most-requested skill is SQL (8.5% of postings), followed by Java, Machine Learning, AWS.",
+      "confidence": "Medium",
+      "postings_behind_it": 47
+    }
+  ],
+  "recommendations": {
+    "suggested_title": "Software Engineer",
+    "salary_band": "USD 153,750\u2013USD 185,400 per year",
+    "top_skills": [
+      "SQL",
+      "Java",
+      "Machine Learning",
+      "AWS",
+      "React"
+    ]
+  },
+  "hiring_outlook": "Competitive",
+  "outlook_reason": "47 open postings across many employers; candidates have options, pay and ad quality matter.",
+  "stats": {
+    "total_postings": 47,
+    "recent_postings_7d": 47,
+    "top_employers": [
+      [
+        "Oracle",
+        15
+      ],
+      [
+        "Oracle Corporation",
+        3
+      ],
+      [
+        "Maximus",
+        3
+      ],
+      [
+        "DataAnnotation",
+        2
+      ],
+      [
+        "Amazon",
+        2
+      ]
+    ],
+    "salary_disclosed": 10,
+    "salary_disclosure_percent": 21.3,
+    "salary_median": 166375.0,
+    "salary_p25": 153750.0,
+    "salary_p75": 185400.0,
+    "top_skills": [
+      {
+        "skill": "SQL",
+        "postings": 4,
+        "share_percent": 8.5
+      },
+      {
+        "skill": "Java",
+        "postings": 3,
+        "share_percent": 6.4
+      },
+      {
+        "skill": "Machine Learning",
+        "postings": 2,
+        "share_percent": 4.3
+      },
+      {
+        "skill": "AWS",
+        "postings": 2,
+        "share_percent": 4.3
+      },
+      {
+        "skill": "React",
+        "postings": 2,
+        "share_percent": 4.3
+      },
+      {
+        "skill": "Terraform",
+        "postings": 1,
+        "share_percent": 2.1
+      },
+      {
+        "skill": "Go",
+        "postings": 1,
+        "share_percent": 2.1
+      },
+      {
+        "skill": "C++",
+        "postings": 1,
+        "share_percent": 2.1
+      },
+      {
+        "skill": "Spring Boot",
+        "postings": 1,
+        "share_percent": 2.1
+      },
+      {
+        "skill": "Python",
+        "postings": 1,
+        "share_percent": 2.1
+      }
+    ],
+    "batches_used": 1
+  },
+  "run_notes": {
+    "questions_asked": [
+      "'Engineer' is broad \u2014 which kind exactly (e.g. software, data, civil, mechanical)?",
+      "'Texas' is a large area \u2014 which city should we focus on, or should we search the whole region?",
+      "What seniority level (junior / mid / senior)?"
+    ],
+    "answers_given": [
+      "Software",
+      "Austin",
+      "Mid"
+    ],
+    "postings_analysed": 47,
+    "assumptions": []
+  }
+}

@@ -1,0 +1,125 @@
+{
+  "role": "Data Analyst",
+  "location": "Bangalore",
+  "summary": "The Data Analyst market in Bangalore shows 47 relevant open postings. Hiring outlook is competitive: 47 open postings across many employers; candidates have options, pay and ad quality matter.",
+  "insights": [
+    {
+      "text": "47 relevant postings found, 47 posted in the last 7 days; top hiring employers: Natwest Group, Infosys Limited, Novo Nordisk.",
+      "confidence": "Medium",
+      "postings_behind_it": 47
+    },
+    {
+      "text": "Median advertised pay is INR 1,450,000 per year (middle 50%: INR 815,000\u2013INR 1,650,000); 6.4% of postings disclose pay.",
+      "confidence": "Low",
+      "postings_behind_it": 3
+    },
+    {
+      "text": "Most-requested skill is SQL (12.8% of postings), followed by Python, Power BI, AWS.",
+      "confidence": "Medium",
+      "postings_behind_it": 47
+    }
+  ],
+  "recommendations": {
+    "suggested_title": "Data Analyst",
+    "salary_band": "INR 815,000\u2013INR 1,650,000 per year",
+    "top_skills": [
+      "SQL",
+      "Python",
+      "Power BI",
+      "AWS",
+      "Azure"
+    ]
+  },
+  "hiring_outlook": "Competitive",
+  "outlook_reason": "47 open postings across many employers; candidates have options, pay and ad quality matter.",
+  "stats": {
+    "total_postings": 47,
+    "recent_postings_7d": 47,
+    "top_employers": [
+      [
+        "Natwest Group",
+        4
+      ],
+      [
+        "Infosys Limited",
+        2
+      ],
+      [
+        "Novo Nordisk",
+        2
+      ],
+      [
+        "BlackRock",
+        2
+      ],
+      [
+        "Cognizant",
+        2
+      ]
+    ],
+    "salary_disclosed": 3,
+    "salary_disclosure_percent": 6.4,
+    "salary_median": 1450000.0,
+    "salary_p25": 815000.0,
+    "salary_p75": 1650000.0,
+    "top_skills": [
+      {
+        "skill": "SQL",
+        "postings": 6,
+        "share_percent": 12.8
+      },
+      {
+        "skill": "Python",
+        "postings": 5,
+        "share_percent": 10.6
+      },
+      {
+        "skill": "Power BI",
+        "postings": 3,
+        "share_percent": 6.4
+      },
+      {
+        "skill": "AWS",
+        "postings": 2,
+        "share_percent": 4.3
+      },
+      {
+        "skill": "Azure",
+        "postings": 2,
+        "share_percent": 4.3
+      },
+      {
+        "skill": "Excel",
+        "postings": 1,
+        "share_percent": 2.1
+      },
+      {
+        "skill": "Data Analysis",
+        "postings": 1,
+        "share_percent": 2.1
+      },
+      {
+        "skill": "Machine Learning",
+        "postings": 1,
+        "share_percent": 2.1
+      },
+      {
+        "skill": "MongoDB",
+        "postings": 1,
+        "share_percent": 2.1
+      },
+      {
+        "skill": "Spark",
+        "postings": 1,
+        "share_percent": 2.1
+      }
+    ],
+    "batches_used": 1
+  },
+  "run_notes": {
+    "questions_asked": [],
+    "answers_given": [],
+    "postings_analysed": 47,
+    "assumptions": []
+  }
+}
