@@ -10,7 +10,7 @@ the same routes work locally. This wrapper restores the original path
 
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -22,6 +22,10 @@ _FORWARDED_HEADERS = (b"x-forwarded-uri", b"x-original-uri",
 
 
 def _original_path(scope: dict) -> str:
+    # vercel.json rewrite passes the original path as ?__path=/...
+    query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+    if query.get("__path"):
+        return query["__path"][0] or "/"
     headers = dict(scope.get("headers") or [])
     for name in _FORWARDED_HEADERS:
         value = headers.get(name)
