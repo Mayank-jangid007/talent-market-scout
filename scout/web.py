@@ -649,7 +649,12 @@ function setBusy(busy, label){
   const btn = $('#run-btn'); btn.disabled = busy;
   $('#run-btn-text').textContent = busy ? (label || 'Scouting…')
                                         : 'Scout the market';
-  btn.querySelector('.arr').outerHTML = busy
+  // The busy state replaces the arrow with a spinner, so look for
+  // either one — querying only '.arr' returns null once spinning and
+  // crashed setBusy(false), leaving the spinner stuck and the paused
+  // clarifying questions never rendered.
+  const icon = btn.querySelector('.arr, .spin');
+  if (icon) icon.outerHTML = busy
     ? '<span class="spin"></span>' : '<span class="arr">→</span>';
 }
 function showStatus(title, sub){

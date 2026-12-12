@@ -176,3 +176,42 @@ def test_currency_follows_country():
                                       country="gb"),
                         stats, RunNotes(postings_analysed=30))
     assert "GBP" in brief.recommendations.salary_band
+
+
+def test_setbusy_toggles_spinner_without_crashing():
+    """Regression: setBusy(true) swaps .arr for .spin; setBusy(false)
+    must find the spinner, not crash on the missing arrow (which left
+    the button spinning and clarifying questions unrendered)."""
+    import shutil
+    import subprocess
+
+    from scout.web import PAGE
+
+    assert "querySelector('.arr, .spin')" in PAGE
+    node = shutil.which("node")
+    if not node:
+        return
+    script = r"""
+const src = require('fs').readFileSync(process.argv[1], 'utf8');
+class El { constructor(cls){this.cls=cls;this.disabled=false;this.textContent='';}
+  set outerHTML(html){ const n = new El(html.match(/class="(\w+)"/)[1]);
+    n.parent = this.parent;
+    this.parent.children[this.parent.children.indexOf(this)] = n; } }
+const btn = new El('btn'); btn.children = [new El('arr')];
+btn.children[0].parent = btn;
+btn.querySelector = s => btn.children.find(c =>
+  s.split(',').some(x => x.trim() === '.' + c.cls)) || null;
+const els = {'#run-btn': btn, '#run-btn-text': new El('t')};
+const $ = s => els[s];
+eval(src.match(/function setBusy[\s\S]*?\n\}/)[0]);
+setBusy(true);  if (btn.children[0].cls !== 'spin') process.exit(2);
+setBusy(false); if (btn.children[0].cls !== 'arr') process.exit(3);
+setBusy(true); setBusy(false);  // repeatable across runs
+console.log('ok');
+"""
+    import pathlib
+    web_py = pathlib.Path(__file__).parent.parent / "scout" / "web.py"
+    out = subprocess.run([node, "-e", script, str(web_py)],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert "ok" in out.stdout
