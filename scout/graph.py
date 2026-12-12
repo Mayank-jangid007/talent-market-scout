@@ -2,6 +2,10 @@
 
 Flow:
   intake -> assess_clarity --(ambiguous)--> clarify [PAUSE: interrupt()]
+             ^    |                              |
+             |    +--(still unclear after        +-- answers are validated,
+             |        MAX_CLARIFY_ATTEMPTS)--> no_brief -> END (no fetch)
+             +-----------(re-check answers)------+
                           --(clear)-------> plan -> fetch -> check_enough
   check_enough --(too few, retries left)--> broaden -> fetch (loop, max 2)
                --(enough / retries used)--> analyse -> brief -> END
@@ -22,6 +26,7 @@ from .tools import JobsAPIError, dedupe, filter_relevant, search_jobs
 
 MIN_POSTINGS = 20      # below this we broaden and retry
 MAX_RETRIES = 2        # brief requirement: at most 2 broaden attempts
+MAX_CLARIFY_ATTEMPTS = 3  # pauses allowed before giving up, no brief
 
 # Roles too vague to search well without asking first.
 VAGUE_ROLES = {"engineer", "developer", "manager", "analyst", "consultant",
@@ -56,6 +61,33 @@ def _looks_like_gibberish(text: str) -> bool:
             continue  # 'asdfgh' keyboard mash
         return False
     return True
+
+
+_SENIORITY_ALIASES = {
+    "junior": "junior", "entry": "junior", "entry level": "junior",
+    "fresher": "junior", "mid": "mid", "middle": "mid",
+    "intermediate": "mid", "senior": "senior", "lead": "senior",
+    "principal": "senior",
+}
+
+
+def _normalise_seniority(text: str | None) -> str | None:
+    """Map a seniority answer to junior/mid/senior, else None.
+
+    Garbage ('g') must never reach the search plan as a title variant.
+    """
+    if not text:
+        return None
+    return _SENIORITY_ALIASES.get(text.strip().lower())
+
+
+def _role_answer_ok(answer: str) -> bool:
+    """A role answer must itself be searchable: not gibberish, and not
+    a lone vague word ('job', 'engineer') that would just re-pause."""
+    return bool(answer) and not _looks_like_gibberish(answer) \
+        and answer.strip().lower() not in VAGUE_ROLES
+
+
 # Locations that are regions/states, not a searchable city.
 BROAD_LOCATIONS = {"texas", "california", "india", "usa", "united states",
                    "remote", "anywhere"}
@@ -83,14 +115,24 @@ def intake(state: ScoutState) -> dict:
     request = state["request"]
     request.role = request.role.strip()
     request.location = request.location.strip()
+    request.seniority = _normalise_seniority(request.seniority)
     return {"request": request, "fetch_attempts": 0, "postings": [],
             "fetch_errors": [], "assumptions": [],
-            "clarifying_questions": [], "clarifying_answers": []}
+            "clarifying_questions": [], "questions_asked": [],
+            "clarifying_answers": [], "clarify_attempts": 0,
+            "broad_location_accepted": False,
+            "clarification_failed": False, "failure_message": ""}
 
 
 def assess_clarity(state: ScoutState) -> dict:
-    """Decide if the request is clear enough, and draft questions if not."""
+    """Decide if the request is clear enough, and draft questions if not.
+
+    Runs again after every clarifying pause, so a garbage answer
+    ('g' answered with 'g') is caught here instead of reaching fetch.
+    After MAX_CLARIFY_ATTEMPTS pauses it gives up: no search, no brief.
+    """
     request = state["request"]
+    attempts = state.get("clarify_attempts", 0)
     questions = []
     if not request.role:
         questions.append("Which role are you hiring for "
@@ -112,20 +154,36 @@ def assess_clarity(state: ScoutState) -> dict:
             questions.append(
                 f"'{request.role}' is too broad — which role exactly "
                 "are you hiring for (e.g. Frontend Developer)?")
-    if not request.location:
+    if not request.location and not state.get("broad_location_accepted"):
         questions.append("Which city or region should we search?")
-    elif _looks_like_gibberish(request.location):
+    elif request.location and _looks_like_gibberish(request.location):
         questions.append(
             f"'{request.location}' doesn't look like a place — which city "
             "or region should we search?")
-    elif request.location.lower() in BROAD_LOCATIONS:
+    elif request.location.lower() in BROAD_LOCATIONS \
+            and not state.get("broad_location_accepted"):
         questions.append(
             f"'{request.location}' is a large area — which city should "
             "we focus on, or should we search the whole region?")
     if not request.seniority and questions:
         questions.append("What seniority level (junior / mid / senior)?")
-    return {"needs_clarification": bool(questions),
-            "clarifying_questions": questions[:3]}
+    questions = questions[:3]
+    if questions and attempts:
+        # Re-asking: say so, so the user knows the last answer didn't land.
+        questions = [f"Still unclear — {q[0].lower()}{q[1:]}"
+                     for q in questions]
+    failed = bool(questions) and attempts >= MAX_CLARIFY_ATTEMPTS
+    return {"needs_clarification": bool(questions) and not failed,
+            "clarifying_questions": questions,
+            "questions_asked": list(state.get("questions_asked", []))
+            + questions,
+            "clarification_failed": failed,
+            "failure_message": (
+                "Could not understand the role/location after "
+                f"{attempts} attempt(s) — no search was run and no "
+                "brief was made. Please start again with a clear role "
+                "(e.g. Frontend Developer) and city (e.g. Gurugram)."
+                if failed else "")}
 
 
 def clarify(state: ScoutState) -> dict:
@@ -145,26 +203,59 @@ def clarify(state: ScoutState) -> dict:
     assumptions = list(state.get("assumptions", []))
     # Fold answers back into the request in a simple, explainable way:
     # answer 1 refines the role, answer 2 the location, answer 3 seniority.
-    # Vague answers are kept as assumptions instead of crashing the run.
+    # Every answer is validated first: a garbage/vague answer is NOT
+    # folded in, so assess_clarity (which runs again next) re-asks
+    # instead of fetching postings for a nonsense role.
     questions = state["clarifying_questions"]
+    broad_accepted = state.get("broad_location_accepted", False)
     for question, answer in zip(questions, answers):
         answer = (answer or "").strip()
+        q = question.lower()
         if not answer:
-            assumptions.append(f"No answer to '{question}'; searched as-is.")
+            assumptions.append(f"No answer to '{question}'.")
             continue
-        if "which role" in question.lower():
-            request.role = answer
-        elif "which kind" in question.lower():
-            request.role = f"{answer} {request.role}" \
-                if answer.lower() not in request.role.lower() else answer
-        elif "which city" in question.lower():
-            if answer.lower() not in ("whole region", "all", "anywhere"):
-                request.location = answer
+        if "which role" in q:
+            if _role_answer_ok(answer):
+                request.role = answer
             else:
+                assumptions.append(
+                    f"Role answer '{answer}' still unclear; asking again.")
+        elif "which kind" in q:
+            if not _role_answer_ok(answer):
+                assumptions.append(
+                    f"Role answer '{answer}' still unclear; asking again.")
+            elif len(answer.split()) > 1 \
+                    or answer.lower() in request.role.lower():
+                request.role = answer  # full title given, use as-is
+            else:
+                request.role = f"{answer} {request.role}"
+        elif "which city" in q:
+            if answer.lower() in ("whole region", "all", "anywhere"):
                 assumptions.append("User chose whole-region search.")
-        elif "seniority" in question.lower():
-            request.seniority = answer
-    return {"request": request, "clarifying_answers": list(answers),
+                broad_accepted = True  # don't re-ask about the region
+            elif _looks_like_gibberish(answer):
+                assumptions.append(
+                    f"Location answer '{answer}' still unclear; "
+                    "asking again.")
+            else:
+                request.location = answer
+        elif "seniority" in q:
+            seniority = _normalise_seniority(answer)
+            if seniority:
+                request.seniority = seniority
+            elif answer.lower() in ("any", "all", "none", "any level"):
+                assumptions.append("Seniority: any level.")
+                request.seniority = "any"  # accepted; plan skips it
+            else:
+                assumptions.append(
+                    f"Seniority answer '{answer}' not recognised; "
+                    "searching any level.")
+                request.seniority = "any"
+    return {"request": request,
+            "clarifying_answers": list(state.get("clarifying_answers", []))
+            + list(answers),
+            "clarify_attempts": state.get("clarify_attempts", 0) + 1,
+            "broad_location_accepted": broad_accepted,
             "assumptions": assumptions}
 
 
@@ -172,7 +263,7 @@ def plan(state: ScoutState) -> dict:
     """Step 3a: draft the search plan (title variants + target count)."""
     request = state["request"]
     variants = [request.role]
-    if request.seniority:
+    if request.seniority and request.seniority != "any":
         variants.append(f"{request.seniority} {request.role}")
     return {"plan": SearchPlan(
         title_variants=variants,
@@ -287,7 +378,8 @@ def brief_node(state: ScoutState) -> dict:
     if not request.country and state.get("plan"):
         request.country = state["plan"].country  # for currency labelling
     notes = RunNotes(
-        questions_asked=state.get("clarifying_questions", []),
+        questions_asked=state.get("questions_asked")
+        or state.get("clarifying_questions", []),
         answers_given=state.get("clarifying_answers", []),
         postings_analysed=len(state.get("postings", [])),
         assumptions=assumptions,
@@ -297,10 +389,21 @@ def brief_node(state: ScoutState) -> dict:
                                  postings=state.get("postings", []))}
 
 
+def no_brief(state: ScoutState) -> dict:
+    """Terminal: request stayed unclear after every pause.
+
+    No fetch ever ran, so there is nothing honest to brief on. The
+    caller shows failure_message instead of a fabricated brief.
+    """
+    return {"postings": [], "enough_postings": False}
+
+
 # ------------------------------------------------------------- routing
 
 def route_after_clarity(state: ScoutState) -> str:
-    """Conditional edge 1: pause to clarify, or go straight to planning."""
+    """Conditional edge 1: pause to clarify, give up, or plan."""
+    if state.get("clarification_failed"):
+        return "no_brief"
     return "clarify" if state.get("needs_clarification") else "plan"
 
 
@@ -335,12 +438,18 @@ def build_graph(checkpointer=None):
     graph.add_node("broaden", broaden)
     graph.add_node("analyse", analyse_node)
     graph.add_node("brief", brief_node)
+    graph.add_node("no_brief", no_brief)
 
     graph.add_edge(START, "intake")
     graph.add_edge("intake", "assess_clarity")
-    graph.add_conditional_edges("assess_clarity", route_after_clarity,
-                                {"clarify": "clarify", "plan": "plan"})
-    graph.add_edge("clarify", "plan")
+    graph.add_conditional_edges(
+        "assess_clarity", route_after_clarity,
+        {"clarify": "clarify", "plan": "plan", "no_brief": "no_brief"})
+    # Answers go back through the clarity check, never straight to
+    # planning: 'g' answered with 'g' pauses again (capped), it does
+    # not fetch unrelated postings and brief on them.
+    graph.add_edge("clarify", "assess_clarity")
+    graph.add_edge("no_brief", END)
     graph.add_edge("plan", "fetch")
     graph.add_conditional_edges("fetch", route_after_fetch,
                                 {"broaden": "broaden", "analyse": "analyse"})

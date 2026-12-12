@@ -101,6 +101,10 @@ def main() -> None:
                             seniority=args.seniority, work_mode=args.work_mode,
                             currency=args.currency, country=args.country)
     result = run(request, mock=args.mock)
+    if result.get("clarification_failed") or "brief" not in result:
+        print("\n" + (result.get("failure_message")
+                      or "Could not understand the role — no brief made."))
+        return
     brief = result["brief"]
     markdown = brief_to_markdown(brief)
     print("\n" + markdown)

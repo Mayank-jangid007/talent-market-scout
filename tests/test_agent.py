@@ -238,6 +238,86 @@ def test_garbage_role_pauses_not_brief():
     assert done["brief"]["role"] == "Frontend Developer"
 
 
+def test_garbage_answer_pauses_again_then_recovers():
+    """Regression: role 'g', answered 'g' again, produced a live
+    48-posting brief. The answer must be validated and re-asked."""
+    from fastapi.testclient import TestClient
+    from scout.web import app
+    client = TestClient(app)
+    paused = client.post("/api/run", json={
+        "role": "g", "location": "gurgaon", "mock": True}).json()
+    assert paused["status"] == "paused"
+    again = client.post("/api/resume", json={
+        "thread_id": paused["thread_id"],
+        "answers": ["g", "mid"]}).json()
+    assert again["status"] == "paused", again
+    assert any("still unclear" in q.lower() and "which role" in q.lower()
+               for q in again["questions"])
+    done = client.post("/api/resume", json={
+        "thread_id": again["thread_id"],
+        "answers": ["Frontend Developer"]}).json()
+    assert done["status"] == "done"
+    assert done["brief"]["role"] == "Frontend Developer"
+
+
+def test_repeated_garbage_answers_end_unclear_no_brief_no_fetch():
+    """Garbage every time: capped pauses, then a clear no-brief state.
+    No fetch may run for a nonsense role (mock or live)."""
+    from fastapi.testclient import TestClient
+    from scout.web import app
+    client = TestClient(app)
+    paused = client.post("/api/run", json={
+        "role": "g", "location": "gurgaon", "mock": True}).json()
+    result = paused
+    for _ in range(5):  # more than the cap: must terminate, not loop
+        if result["status"] != "paused":
+            break
+        result = client.post("/api/resume", json={
+            "thread_id": result["thread_id"],
+            "answers": ["g"] * len(result["questions"])}).json()
+    assert result["status"] == "unclear", result
+    assert "brief" not in result
+    assert "no search was run" in result["message"]
+    # Same via the graph directly: no brief, zero fetch attempts.
+    graph_result = run(HiringRequest(role="g", location="gurgaon"),
+                       mock=True, answers=["g", "g"])
+    assert graph_result["clarification_failed"] is True
+    assert "brief" not in graph_result
+    assert graph_result["fetch_attempts"] == 0
+    assert graph_result["postings"] == []
+
+
+def test_garbage_kind_and_location_answers_repause():
+    from fastapi.testclient import TestClient
+    from scout.web import app
+    client = TestClient(app)
+    # 'Engineer' + kind answer 'g' must not become role 'g Engineer'.
+    paused = client.post("/api/run", json={
+        "role": "Engineer", "location": "Texas", "mock": True}).json()
+    again = client.post("/api/resume", json={
+        "thread_id": paused["thread_id"],
+        "answers": ["g", "Austin", "Mid"]}).json()
+    assert again["status"] == "paused"
+    done = client.post("/api/resume", json={
+        "thread_id": again["thread_id"],
+        "answers": ["Software"]}).json()
+    assert done["status"] == "done"
+    assert done["brief"]["role"] == "Software Engineer"
+    # Garbage city answer re-asks; garbage seniority never reaches plan.
+    paused = client.post("/api/run", json={
+        "role": "g", "location": "x", "mock": True}).json()
+    again = client.post("/api/resume", json={
+        "thread_id": paused["thread_id"],
+        "answers": ["Data Analyst", "zz", "g"]}).json()
+    assert again["status"] == "paused"
+    assert any("which city" in q.lower() for q in again["questions"])
+    done = client.post("/api/resume", json={
+        "thread_id": again["thread_id"],
+        "answers": ["Gurugram"]}).json()
+    assert done["status"] == "done"
+    assert done["brief"]["location"] == "Gurugram"
+
+
 def test_acronym_roles_do_not_pause():
     for role in ("SDE", "ML Engineer", "SQL Developer", "Data Analyst"):
         result = run(HiringRequest(role=role, location="Bangalore"),
@@ -260,3 +340,6 @@ def test_relevance_filter_drops_unrelated():
     ]
     kept = filter_relevant(postings, "Frontend Developer")
     assert [p.id for p in kept] == ["1", "3"]
+    # Garbage keyword: drop everything, never count unrelated postings.
+    for role in ("g", "xyz", "asdfgh", "g Engineer", "job", ""):
+        assert filter_relevant(postings, role) == [], role

@@ -72,6 +72,12 @@ def _result_payload(result: dict, thread_id: str, mock: bool) -> dict:
         payload = result["__interrupt__"][0].value
         return {"status": "paused", "thread_id": thread_id,
                 "questions": payload["questions"], "mock": mock}
+    if result.get("clarification_failed") or "brief" not in result:
+        # Still unclear after every pause: no search ran, no brief.
+        return {"status": "unclear", "thread_id": thread_id,
+                "mock": mock,
+                "message": result.get("failure_message")
+                or "Could not understand the role — no brief was made."}
     brief = result["brief"]
     return {"status": "done", "thread_id": thread_id, "mock": mock,
             "brief": brief.model_dump(mode="json"),
@@ -955,8 +961,20 @@ function showBrief(data){
     window.scrollTo({top:0, behavior:'smooth'});
 }
 
+function showUnclear(data){
+  hideStatus(); setBusy(false);
+  const box = $('#results');
+  box.innerHTML = `<section class="card error reveal in">
+    <div class="eyebrow"><span class="ic">?</span> Still unclear</div>
+    <h2>Couldn't understand the role</h2><p class="sub">${esc(data.message || '')}
+    Try again with a clear role, like Frontend Developer, and a city.</p></section>`;
+  box.classList.add('show');
+  box.scrollIntoView({behavior:'smooth', block:'center'});
+}
+
 function handle(data){
   if (data.status === 'paused') showClarify(data);
+  else if (data.status === 'unclear') showUnclear(data);
   else showBrief(data);
 }
 

@@ -28,8 +28,12 @@ the questions, collect answers, and resume with
 `Command(resume=answers)` — execution continues from the exact pause
 point, answers are folded back into the request (role refined, city set,
 seniority stored), and both questions and answers land in the brief's run
-notes. Clear requests skip the pause entirely. Vague or empty answers
-don't crash the run; they're recorded as assumptions.
+notes. Clear requests skip the pause entirely. Answers are validated
+and re-checked by `assess_clarity`: a garbage or still-vague answer
+(e.g. role "g" answered with "g") pauses again with a "still unclear"
+question instead of fetching. After 3 pauses the run ends with a clear
+"could not understand — no search was run, no brief was made" state
+rather than briefing on unrelated postings.
 
 ## Failure modes (honest)
 

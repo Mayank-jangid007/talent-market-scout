@@ -112,11 +112,34 @@ def dedupe(postings: list[Posting]) -> list[Posting]:
 # Words that describe level/mode, not the role itself.
 _NON_ROLE_WORDS = {"senior", "junior", "mid", "lead", "principal", "staff",
                    "remote", "hybrid", "onsite", "the", "and", "for"}
+# Real role acronyms: short / no vowel, but searchable.
+_KNOWN_ACRONYMS = {"sde", "hr", "qa", "ml", "ai", "pm", "cto", "ceo",
+                   "seo", "ui", "ux", "ios", "sql", "etl", "sre", "devops"}
 
 
 def _role_keywords(role: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9+#]+", role.lower())
-            if len(w) >= 3 and w not in _NON_ROLE_WORDS]
+            if w not in _NON_ROLE_WORDS
+            and (len(w) >= 3 or w in _KNOWN_ACRONYMS)]
+
+
+def _has_gibberish_token(role: str) -> bool:
+    """True if any role word is nonsense ('g', 'xyz', 'asdfgh').
+
+    Such a role must match nothing: the API keyword-matches loosely,
+    so 'g' returns dozens of unrelated postings that must not count.
+    """
+    if role.strip().lower() in {"job", "work", "employee", "person",
+                                 "candidate", "helper", "worker"}:
+        return True
+    for word in re.findall(r"[a-z]+", role.lower()):
+        if word in _KNOWN_ACRONYMS or word in _NON_ROLE_WORDS:
+            continue
+        if len(word) < 3 or not re.search(r"[aeiou]", word) \
+                or re.search(r"[^aeiou]{5,}", word) \
+                or (len(set(word)) == 1 and len(word) > 2):
+            return True
+    return False
 
 
 def _word_matches(keyword: str, words: list[str]) -> bool:
@@ -140,11 +163,12 @@ def filter_relevant(postings: list[Posting], role: str) -> list[Posting]:
     a "Backend Development Lead" posting is unrelated, so when the role
     has a specific keyword (frontend, data, software...) the title must
     match that, or the description must mention every role keyword.
-    With no usable keywords (clarity check pauses first) all are kept.
+    With no usable keywords, or a gibberish token in the role, NOTHING
+    is kept — never count unrelated postings for a nonsense search.
     """
     keywords = _role_keywords(role)
-    if not keywords:
-        return postings
+    if not keywords or _has_gibberish_token(role):
+        return []
     specific = [k for k in keywords if k not in _GENERIC_TITLES] or keywords
 
     def matches(keyword, words):

@@ -16,8 +16,13 @@ class ScoutState(TypedDict, total=False):
     request: HiringRequest            # role, location, optional details
     # --- clarify step ---
     needs_clarification: bool         # routing decision 1: pause or skip?
-    clarifying_questions: list[str]   # 1-3 questions shown to the user
-    clarifying_answers: list[str]     # what the user replied on resume
+    clarifying_questions: list[str]   # current pause's 1-3 questions
+    questions_asked: list[str]        # every question across all pauses
+    clarifying_answers: list[str]     # every reply across all pauses
+    clarify_attempts: int             # pauses so far (capped, see graph)
+    broad_location_accepted: bool     # user chose whole-region search
+    clarification_failed: bool        # gave up: still unclear, no brief
+    failure_message: str              # plain-English reason, shown to user
     # --- plan + fetch ---
     plan: SearchPlan                  # title variants, location, target count
     postings: list[Posting]           # deduped postings gathered so far
