@@ -67,7 +67,11 @@ def build_brief(request: HiringRequest, stats: MarketStats,
                 run_notes: RunNotes, llm=None,
                 postings: list[Posting] | None = None) -> MarketBrief:
     """Assemble the brief; LLM polishes wording, Python owns the numbers."""
-    currency = request.currency or ("INR" if (request.country or "in") == "in" else "USD")
+    currency_by_country = {"in": "INR", "us": "USD", "gb": "GBP",
+                           "au": "AUD", "ca": "CAD", "sg": "SGD",
+                           "ae": "AED", "de": "EUR", "fr": "EUR"}
+    currency = (request.currency or "").upper() or currency_by_country.get(
+        (request.country or "in").lower(), "USD")
     outlook, reason = decide_outlook(stats)
     top_skill_names = [s.skill for s in stats.top_skills[:5]]
     employers = ", ".join(name for name, _ in stats.top_employers[:3]) or "n/a"
@@ -108,7 +112,8 @@ def build_brief(request: HiringRequest, stats: MarketStats,
         role=request.role,
         location=request.location,
         summary=(
-            f"The {request.role} market in {request.location} shows "
+            f"The {request.role or 'selected role'} market in "
+            f"{request.location or 'the selected region'} shows "
             f"{stats.total_postings} relevant open postings. "
             f"Hiring outlook is {outlook.value.lower()}: {reason}"),
         insights=insights,

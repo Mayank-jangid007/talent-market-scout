@@ -29,6 +29,8 @@ class SearchPlan(BaseModel):
     country: str = "in"
     max_days_old: int = 30
     target_postings: int = 50
+    work_mode: Optional[str] = None     # remote adds a search keyword
+    currency: Optional[str] = None      # display currency for the brief
 
 
 class Posting(BaseModel):

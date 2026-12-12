@@ -48,7 +48,10 @@ don't crash the run; they're recorded as assumptions.
   not a learned model; it ignores candidate supply, which Adzuna can't
   tell us.
 - In-memory checkpointing means a paused run dies with the process
-  (on serverless hosting it lives in one warm instance).
+  (on serverless hosting it lives in one warm instance); the UI now
+  detects an expired pause and asks for a restart instead of hanging.
+- Fetching spends at most one API call per attempt (3 per run max),
+  rotating title variants across retries to protect the free quota.
 
 ## What's next
 

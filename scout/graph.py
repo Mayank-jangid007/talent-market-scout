@@ -31,6 +31,8 @@ BROAD_LOCATIONS = {"texas", "california", "india", "usa", "united states",
 COUNTRY_HINTS = {
     "bangalore": "in", "bengaluru": "in", "mumbai": "in", "delhi": "in",
     "hyderabad": "in", "pune": "in", "chennai": "in", "india": "in",
+    "gurugram": "in", "gurgaon": "in", "noida": "in", "kolkata": "in",
+    "ahmedabad": "in", "jaipur": "in", "kochi": "in", "indore": "in",
     "texas": "us", "new york": "us", "california": "us", "austin": "us",
     "london": "gb",
 }
@@ -58,12 +60,16 @@ def assess_clarity(state: ScoutState) -> dict:
     """Decide if the request is clear enough, and draft questions if not."""
     request = state["request"]
     questions = []
-    if request.role.lower() in VAGUE_ROLES or len(request.role.split()) == 1 \
-            and request.role.lower() in VAGUE_ROLES:
+    if not request.role:
+        questions.append("Which role are you hiring for "
+                         "(e.g. Frontend Developer, Data Analyst)?")
+    elif request.role.lower() in VAGUE_ROLES:
         questions.append(
             f"'{request.role}' is broad — which kind exactly "
             "(e.g. software, data, civil, mechanical)?")
-    if request.location.lower() in BROAD_LOCATIONS:
+    if not request.location:
+        questions.append("Which city or region should we search?")
+    elif request.location.lower() in BROAD_LOCATIONS:
         questions.append(
             f"'{request.location}' is a large area — which city should "
             "we focus on, or should we search the whole region?")
@@ -97,15 +103,17 @@ def clarify(state: ScoutState) -> dict:
         if not answer:
             assumptions.append(f"No answer to '{question}'; searched as-is.")
             continue
-        if "which kind" in question:
+        if "which role" in question.lower():
+            request.role = answer
+        elif "which kind" in question.lower():
             request.role = f"{answer} {request.role}" \
                 if answer.lower() not in request.role.lower() else answer
-        elif "which city" in question:
+        elif "which city" in question.lower():
             if answer.lower() not in ("whole region", "all", "anywhere"):
                 request.location = answer
             else:
                 assumptions.append("User chose whole-region search.")
-        elif "seniority" in question:
+        elif "seniority" in question.lower():
             request.seniority = answer
     return {"request": request, "clarifying_answers": list(answers),
             "assumptions": assumptions}
@@ -123,6 +131,8 @@ def plan(state: ScoutState) -> dict:
         country=guess_country(request),
         max_days_old=30,
         target_postings=50,
+        work_mode=request.work_mode,
+        currency=request.currency,
     )}
 
 
@@ -139,36 +149,38 @@ def fetch(state: ScoutState) -> dict:
     gathered: list[Posting] = list(state.get("postings", []))
     llm = get_llm()
 
-    for variant in plan_.title_variants:
-        try:
-            if llm:
-                bound = llm.bind_tools([search_jobs])
-                reply = bound.invoke(
-                    f"Search jobs for title '{variant}' in "
-                    f"'{plan_.location}' (country {plan_.country}, "
-                    f"last {plan_.max_days_old} days). Use the tool once.")
-                calls = getattr(reply, "tool_calls", []) or []
-                if calls:
-                    raw = search_jobs.invoke(calls[0]["args"])
-                else:  # model declined to call: fall back to plan values
-                    raw = search_jobs.invoke({
-                        "what": variant, "where": plan_.location,
-                        "country": plan_.country,
-                        "max_days_old": plan_.max_days_old})
-            else:
+    # One tool call per fetch attempt: the free API tier is rate-limited,
+    # so retries rotate through title variants instead of spending a call
+    # on every variant every time. Max 3 calls per run (1 + 2 retries).
+    attempt = state.get("fetch_attempts", 0)
+    variant = plan_.title_variants[min(attempt, len(plan_.title_variants) - 1)]
+    if plan_.work_mode == "remote" and "remote" not in variant.lower():
+        variant = f"{variant} remote"
+    try:
+        if llm:
+            bound = llm.bind_tools([search_jobs])
+            reply = bound.invoke(
+                f"Search jobs for title '{variant}' in "
+                f"'{plan_.location}' (country {plan_.country}, "
+                f"last {plan_.max_days_old} days). Use the tool once.")
+            calls = getattr(reply, "tool_calls", []) or []
+            if calls:
+                raw = search_jobs.invoke(calls[0]["args"])
+            else:  # model declined to call: fall back to plan values
                 raw = search_jobs.invoke({
                     "what": variant, "where": plan_.location,
                     "country": plan_.country,
                     "max_days_old": plan_.max_days_old})
-            gathered.extend(Posting(**r) for r in raw)
-            # API budget guard: one good page is enough evidence, so do
-            # not spend extra (rate-limited) calls on more title variants.
-            if len(dedupe(gathered)) >= MIN_POSTINGS:
-                break
-        except JobsAPIError as exc:
-            errors.append(str(exc))
-        except Exception as exc:  # LLM/tool hiccup: note it, keep going
-            errors.append(f"Fetch failed for '{variant}': {exc}")
+        else:
+            raw = search_jobs.invoke({
+                "what": variant, "where": plan_.location,
+                "country": plan_.country,
+                "max_days_old": plan_.max_days_old})
+        gathered.extend(Posting(**r) for r in raw)
+    except JobsAPIError as exc:
+        errors.append(str(exc))
+    except Exception as exc:  # LLM/tool hiccup: note it, keep going
+        errors.append(f"Fetch failed for '{variant}': {exc}")
 
     unique = dedupe(gathered)
     return {"postings": unique,

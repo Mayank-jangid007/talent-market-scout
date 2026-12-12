@@ -23,12 +23,22 @@ def _normalise(raw: dict) -> Posting:
     """Convert one raw Adzuna result into our Posting model."""
     salary_min = raw.get("salary_min")
     salary_max = raw.get("salary_max")
-    # Adzuna sometimes returns monthly figures for Indian postings; anything
-    # implausibly small for an annual salary is treated as monthly.
+    # Adzuna usually returns annual figures, but some postings carry
+    # monthly or hourly pay. Normalise everything to annual so the
+    # median mixes one period only: <1000 reads as hourly (x2080 work
+    # hours), 1000-9999 as monthly (x12). Non-positive = undisclosed.
     for name in ("salary_min", "salary_max"):
         value = raw.get(name)
-        if value and 0 < value < 10000:
+        if not value or value <= 0:
+            raw[name] = None
+        elif value < 1000:
+            raw[name] = value * 2080
+        elif value < 10000:
             raw[name] = value * 12
+    if raw.get("salary_min") and raw.get("salary_max") \
+            and raw["salary_min"] > raw["salary_max"]:
+        raw["salary_min"], raw["salary_max"] = \
+            raw["salary_max"], raw["salary_min"]
     return Posting(
         id=str(raw.get("id", "")),
         title=raw.get("title", "").replace("<strong>", "").replace("</strong>", ""),

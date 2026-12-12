@@ -22,6 +22,8 @@ from .mock_data import mock_postings
 from .schemas import HiringRequest
 
 
+
+
 def _install_mock_tool() -> None:
     """Swap the real Adzuna tool for fixtures (offline demo / no keys)."""
     @tool
@@ -30,7 +32,7 @@ def _install_mock_tool() -> None:
         """Mock jobs search returning fixture postings."""
         # A too-specific title returns few postings, so the broaden/retry
         # loop is visible in mock runs too.
-        count = 30 if len(what.split()) <= 2 else 6
+        count = 30 if len(what.split()) <= 3 else 6
         return [p.model_dump() for p in mock_postings(what, where or "Remote", count)]
 
     graph_module.search_jobs = search_jobs
@@ -43,8 +45,20 @@ def run(request: HiringRequest, mock: bool = False,
     `answers` lets tests/non-interactive runs supply replies up front;
     otherwise the user is prompted in the terminal.
     """
+    # Swap in fixtures for a mock run, then restore whatever tool was
+    # there before — fixtures must never leak into a later live run,
+    # and a caller-injected tool (tests) must survive untouched.
+    previous_tool = graph_module.search_jobs
     if mock:
         _install_mock_tool()
+    try:
+        return _run_graph(request, answers)
+    finally:
+        graph_module.search_jobs = previous_tool
+
+
+def _run_graph(request: HiringRequest,
+               answers: list[str] | None = None) -> dict:
     app = build_graph()
     # thread_id identifies this run in the checkpointer; resume must use it.
     config = {"configurable": {"thread_id": str(uuid.uuid4())}}

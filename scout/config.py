@@ -29,7 +29,10 @@ def get_llm():
     """
     if not has_llm():
         return None
-    from langchain_openai import ChatOpenAI
+    try:
+        from langchain_openai import ChatOpenAI
+    except ImportError:
+        return None  # optional dependency missing: fallbacks still work
 
     return ChatOpenAI(
         model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),

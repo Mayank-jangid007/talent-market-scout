@@ -126,3 +126,53 @@ def test_sample_postings_capped_and_recent_first():
     assert len(samples) == 10
     dates = [p.created for p in samples]
     assert dates == sorted(dates, reverse=True)
+
+
+def test_empty_role_and_location_pause_not_garbage():
+    from fastapi.testclient import TestClient
+    from scout.web import app
+    client = TestClient(app)
+    paused = client.post("/api/run", json={
+        "role": "", "location": "", "mock": True}).json()
+    assert paused["status"] == "paused"
+    assert 1 <= len(paused["questions"]) <= 3
+    done = client.post("/api/resume", json={
+        "thread_id": paused["thread_id"],
+        "answers": ["Frontend Developer", "Gurugram", "mid"]}).json()
+    assert done["status"] == "done" and done["mock"] is True
+    assert done["brief"]["role"] == "Frontend Developer"
+    assert done["brief"]["location"] == "Gurugram"
+
+
+def test_resume_unknown_thread_is_410_not_500():
+    from fastapi.testclient import TestClient
+    from scout.web import app
+    client = TestClient(app, raise_server_exceptions=False)
+    r = client.post("/api/resume", json={"thread_id": "nope", "answers": []})
+    assert r.status_code == 410
+    assert "expired" in r.json()["detail"]
+
+
+def test_salary_period_normalisation():
+    from scout.tools import _normalise
+    hourly = _normalise({"id": "1", "title": "T", "salary_min": 50,
+                         "salary_max": 60})
+    assert hourly.salary_min == 50 * 2080
+    monthly = _normalise({"id": "2", "title": "T", "salary_min": 50000 // 10,
+                          "salary_max": 8000})
+    assert monthly.salary_min == 5000 * 12
+    swapped = _normalise({"id": "3", "title": "T", "salary_min": 900000,
+                          "salary_max": 700000})
+    assert swapped.salary_min == 700000 and swapped.salary_max == 900000
+
+
+def test_currency_follows_country():
+    from scout.brief import build_brief
+    from scout.schemas import MarketStats, RunNotes
+    stats = MarketStats(total_postings=30, salary_disclosed=10,
+                        salary_median=60000, salary_p25=50000,
+                        salary_p75=70000)
+    brief = build_brief(HiringRequest(role="Analyst", location="London",
+                                      country="gb"),
+                        stats, RunNotes(postings_analysed=30))
+    assert "GBP" in brief.recommendations.salary_band

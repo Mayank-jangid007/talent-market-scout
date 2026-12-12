@@ -25,7 +25,8 @@ check_enough --(too few, retries left)--> broaden -> fetch (loop, max 2)
    `@tool` bound to the model, so the model chooses the search arguments.
    Postings are deduped; if too few relevant postings come back, the
    search is broadened (older postings → shorter title → whole country)
-   and retried at most twice.
+   and retried at most twice. One API call per fetch attempt (max 3
+   per run), so a niche role cannot burn the free-tier quota.
 4. **Analyse** — demand/volume, compensation (median + middle-50% band +
    pay-disclosure share, disclosed salaries only) and skills (counted
    once per posting, spelling variants merged, e.g. Postgres →
@@ -137,4 +138,7 @@ tests/          offline pytest suite
   predicted; predicted salaries are excluded, which can leave small
   samples for pay insights (flagged via confidence tags).
 - State is kept in memory (`MemorySaver`); a paused run does not survive
-  a process restart. A persistent checkpointer would fix that.
+  a process restart (the web UI reports it as expired and asks you to
+  restart). A persistent checkpointer would fix that.
+- Serverless cold starts can make the first request slow; the UI says
+  the server is waking up and times out cleanly instead of spinning.

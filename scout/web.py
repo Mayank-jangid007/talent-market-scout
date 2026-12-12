@@ -40,18 +40,25 @@ _real_search_jobs = graph_module.search_jobs
 def _mock_search_jobs(what: str, where: str, country: str = "in",
                       max_days_old: int = 30) -> list[dict]:
     """Offline fixture search (demo without burning API calls)."""
-    count = 30 if len(what.split()) <= 2 else 6
+    count = 30 if len(what.split()) <= 3 else 6
     return [p.model_dump()
             for p in mock_postings(what, where or "Remote", count)]
 
 
 class RunRequest(BaseModel):
-    role: str
-    location: str
+    role: str = ""
+    location: str = ""
     seniority: str | None = None
     work_mode: str | None = None
+    currency: str | None = None
     country: str | None = None
     mock: bool = False
+
+
+# Paused threads this process knows about: thread_id -> was_mock.
+# On serverless a resume can land on a fresh instance that never saw the
+# pause; then we say so (410) instead of crashing or hanging.
+_paused_threads: dict[str, bool] = {}
 
 
 class ResumeRequest(BaseModel):
@@ -81,20 +88,41 @@ def run_agent(body: RunRequest):
     graph_module.search_jobs = _mock_search_jobs if mock else _real_search_jobs
     thread_id = str(uuid.uuid4())
     config = {"configurable": {"thread_id": thread_id}}
-    request = HiringRequest(role=body.role, location=body.location,
+    request = HiringRequest(role=body.role.strip(),
+                            location=body.location.strip(),
                             seniority=body.seniority or None,
                             work_mode=body.work_mode or None,
+                            currency=body.currency or None,
                             country=body.country or None)
-    result = _graph.invoke({"request": request}, config)
-    return JSONResponse(_result_payload(result, thread_id, mock))
+    try:
+        result = _graph.invoke({"request": request}, config)
+    except Exception as exc:  # never return an HTML 500 to the page
+        return JSONResponse(status_code=502, content={
+            "detail": f"The agent run failed ({exc}). Please try again."})
+    payload = _result_payload(result, thread_id, mock)
+    if payload["status"] == "paused":
+        _paused_threads[thread_id] = mock
+    return JSONResponse(payload)
 
 
 @app.post("/api/resume")
 def resume_agent(body: ResumeRequest):
+    if body.thread_id not in _paused_threads:
+        return JSONResponse(status_code=410, content={
+            "detail": "This paused run has expired (the server restarted "
+                      "or switched instance). Please start the scout again."})
+    mock = _paused_threads.pop(body.thread_id)
+    graph_module.search_jobs = _mock_search_jobs if mock else _real_search_jobs
     config = {"configurable": {"thread_id": body.thread_id}}
-    result = _graph.invoke(Command(resume=body.answers), config)
-    # mock flag is unknown after resume; brief run notes carry the truth.
-    return JSONResponse(_result_payload(result, body.thread_id, mock=False))
+    try:
+        result = _graph.invoke(Command(resume=body.answers), config)
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={
+            "detail": f"Resuming failed ({exc}). Please start again."})
+    payload = _result_payload(result, body.thread_id, mock)
+    if payload["status"] == "paused":  # paused again: keep it resumable
+        _paused_threads[body.thread_id] = mock
+    return JSONResponse(payload)
 
 
 @app.get("/api/health")
@@ -468,6 +496,25 @@ footer b{color:var(--muted)}
           <span class="chip" data-v="mid">Mid</span>
           <span class="chip" data-v="senior">Senior</span>
         </div></div>
+      <div class="two">
+        <div class="field"><label>Work mode <span style="color:var(--faint);
+          font-weight:500">(optional)</span></label>
+          <div class="chips" id="workmode-chips">
+            <span class="chip on" data-v="">Any</span>
+            <span class="chip" data-v="remote">Remote</span>
+            <span class="chip" data-v="hybrid">Hybrid</span>
+            <span class="chip" data-v="on-site">On-site</span>
+          </div></div>
+        <div class="field"><label for="currency">Currency <span
+          style="color:var(--faint);font-weight:500">(optional)</span></label>
+          <select id="currency" style="width:100%;padding:13px 15px;
+            border-radius:16px;border:1px solid var(--line2);
+            background:#0e0e10;color:var(--ink);font-size:1rem">
+            <option value="">Auto (by location)</option>
+            <option value="INR">INR ₹</option><option value="USD">USD $</option>
+            <option value="GBP">GBP £</option><option value="EUR">EUR €</option>
+          </select></div>
+      </div>
       <div class="mode-row" id="mode-row">
         <div><b id="mode-title">Live postings</b>
           <p id="mode-desc">Searches real jobs on Adzuna. Uses one API call.</p></div>
@@ -524,7 +571,7 @@ footer b{color:var(--muted)}
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let threadId = null, wasMock = false, seniority = '', lastMarkdown = '';
+let threadId = null, wasMock = false, seniority = '', workMode = '', lastMarkdown = '';
 let adzunaReady = null;
 
 /* reveal-on-scroll */
@@ -542,6 +589,13 @@ $('#seniority-chips').addEventListener('click', e => {
   document.querySelectorAll('#seniority-chips .chip')
     .forEach(c => c.classList.toggle('on', c === chip));
   seniority = chip.dataset.v;
+});
+
+$('#workmode-chips').addEventListener('click', e => {
+  const chip = e.target.closest('.chip'); if (!chip) return;
+  document.querySelectorAll('#workmode-chips .chip')
+    .forEach(c => c.classList.toggle('on', c === chip));
+  workMode = chip.dataset.v;
 });
 
 /* demo / live mode */
@@ -568,10 +622,28 @@ fetch('/api/health').then(r => r.json())
 paintMode();
 
 async function post(url, data){
-  const r = await fetch(url, {method:'POST',
-    headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)});
-  if (!r.ok) throw new Error('Server returned ' + r.status);
-  return r.json();
+  // A cold serverless start can take a while: tell the user it is waking
+  // up instead of leaving a silent spinner, and give up cleanly at 90s.
+  const ctrl = new AbortController();
+  const timers = [
+    setTimeout(() => { $('#status-sub').textContent =
+      'Server is waking up (cold start) — still working, hang on…'; }, 7000),
+    setTimeout(() => { $('#status-sub').textContent =
+      'Taking longer than usual — the agent is still on it…'; }, 25000),
+    setTimeout(() => ctrl.abort(), 90000)];
+  try {
+    const r = await fetch(url, {method:'POST', signal: ctrl.signal,
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(data)});
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || ('Server returned ' + r.status));
+    return body;
+  } catch (err) {
+    if (err.name === 'AbortError')
+      throw new Error('The server took too long to respond. ' +
+                      'Please press Scout again — it should be warm now.');
+    throw err;
+  } finally { timers.forEach(clearTimeout); }
 }
 function setBusy(busy, label){
   const btn = $('#run-btn'); btn.disabled = busy;
@@ -622,6 +694,7 @@ function showClarify(data){
       if (e.key === 'Enter') { e.preventDefault(); $('#resume-btn').click(); }
     }));
   $('#resume-btn').onclick = async () => {
+    $('#resume-btn').disabled = true;
     const answers = data.questions.map((_,i) =>
       document.getElementById('a'+i).value.trim());
     box.classList.remove('show');
@@ -896,6 +969,8 @@ $('#run-form').onsubmit = async e => {
       role: $('#role').value.trim(),
       location: $('#location').value.trim(),
       seniority: seniority || null,
+      work_mode: workMode || null,
+      currency: $('#currency').value || null,
       mock: $('#mock-toggle').checked});
     handle(res);
   } catch (err) { showError(err.message); }
