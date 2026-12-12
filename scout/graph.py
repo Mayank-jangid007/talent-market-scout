@@ -220,7 +220,8 @@ def brief_node(state: ScoutState) -> dict:
         assumptions=assumptions,
     )
     return {"brief": build_brief(request, state["stats"], notes,
-                                 llm=get_llm())}
+                                 llm=get_llm(),
+                                 postings=state.get("postings", []))}
 
 
 # ------------------------------------------------------------- routing
@@ -245,6 +246,7 @@ def _checkpointer():
     allowed = [("scout.schemas", name) for name in (
         "HiringRequest", "SearchPlan", "Posting", "MarketStats",
         "MarketBrief", "Insight", "Recommendations", "RunNotes",
+        "SamplePosting",
         "SkillCount", "Confidence", "Outlook")]
     return MemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=allowed))
 

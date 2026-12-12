@@ -10,7 +10,8 @@ passed in and the deterministic fallback produces the same shape.
 """
 
 from .schemas import (Confidence, HiringRequest, Insight, MarketBrief,
-                      MarketStats, Outlook, Recommendations, RunNotes)
+                      MarketStats, Outlook, Posting, Recommendations,
+                      RunNotes, SamplePosting)
 
 
 def confidence_for(postings: int) -> Confidence:
@@ -46,8 +47,25 @@ def _money(value, currency: str) -> str:
     return f"{currency} {value:,.0f}" if value else "not disclosed"
 
 
+def sample_postings(postings: list[Posting],
+                    limit: int = 10) -> list[SamplePosting]:
+    """Pick up to `limit` analysed postings to show as evidence.
+
+    Most recent first (ISO dates sort lexicographically); postings
+    without a date go last. Only display fields are kept.
+    """
+    ordered = sorted(postings, key=lambda p: p.created or "",
+                     reverse=True)
+    return [SamplePosting(
+        title=p.title, company=p.company, location=p.location,
+        salary_min=p.salary_min, salary_max=p.salary_max,
+        salary_predicted=p.salary_predicted, created=p.created,
+        url=p.url) for p in ordered[:limit]]
+
+
 def build_brief(request: HiringRequest, stats: MarketStats,
-                run_notes: RunNotes, llm=None) -> MarketBrief:
+                run_notes: RunNotes, llm=None,
+                postings: list[Posting] | None = None) -> MarketBrief:
     """Assemble the brief; LLM polishes wording, Python owns the numbers."""
     currency = request.currency or ("INR" if (request.country or "in") == "in" else "USD")
     outlook, reason = decide_outlook(stats)
@@ -102,6 +120,7 @@ def build_brief(request: HiringRequest, stats: MarketStats,
         outlook_reason=reason,
         stats=stats,
         run_notes=run_notes,
+        sample_postings=sample_postings(postings or []),
     )
     if llm:
         brief = _polish_with_llm(brief, llm) or brief
@@ -155,6 +174,28 @@ def brief_to_markdown(brief: MarketBrief) -> str:
         f"- Suggested title: {rec.suggested_title}",
         f"- Salary band: {rec.salary_band}",
         f"- Lead skills: {', '.join(rec.top_skills) or 'n/a'}",
+    ]
+    if brief.sample_postings:
+        currency = ("INR" if "INR" in rec.salary_band else
+                    "USD" if "USD" in rec.salary_band else "")
+        lines += ["", "## Sample postings analysed",
+                  f"Showing {len(brief.sample_postings)} of "
+                  f"{brief.stats.total_postings} postings analysed "
+                  "(most recent first):"]
+        for p in brief.sample_postings:
+            if p.salary_min or p.salary_max:
+                lo = _money(p.salary_min or p.salary_max, currency)
+                hi = _money(p.salary_max or p.salary_min, currency)
+                pay = lo if lo == hi else f"{lo}–{hi}"
+                if p.salary_predicted:
+                    pay += " (predicted, not disclosed)"
+            else:
+                pay = "salary not disclosed"
+            date = (p.created or "")[:10] or "date unknown"
+            title = f"[{p.title}]({p.url})" if p.url else p.title
+            lines.append(f"- {title} — {p.company}, {p.location} "
+                         f"· {pay} · {date}")
+    lines += [
         "",
         "## Hiring outlook",
         f"**{brief.hiring_outlook.value}** — {brief.outlook_reason}",

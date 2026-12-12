@@ -108,3 +108,21 @@ def test_web_ui_pause_and_resume():
     assert done["status"] == "done"
     assert done["brief"]["role"] == "Software Engineer"
     assert done["brief"]["location"] == "Austin"
+    # Sample postings: up to 10, with evidence fields, in API + brief.
+    samples = done["sample_postings"]
+    assert 0 < len(samples) <= 10
+    assert samples == done["brief"]["sample_postings"]
+    for p in samples:
+        assert p["title"] and p["company"] and p["location"]
+        assert "salary_min" in p and "created" in p and "url" in p
+    assert "Sample postings analysed" in done["markdown"]
+
+
+def test_sample_postings_capped_and_recent_first():
+    from scout.brief import sample_postings
+
+    postings = mock_postings("Data Analyst", "Bangalore", 30)
+    samples = sample_postings(postings)
+    assert len(samples) == 10
+    dates = [p.created for p in samples]
+    assert dates == sorted(dates, reverse=True)

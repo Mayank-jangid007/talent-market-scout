@@ -68,6 +68,9 @@ def _result_payload(result: dict, thread_id: str, mock: bool) -> dict:
     brief = result["brief"]
     return {"status": "done", "thread_id": thread_id, "mock": mock,
             "brief": brief.model_dump(mode="json"),
+            # Up to 10 analysed postings as evidence (also in brief).
+            "sample_postings": [p.model_dump(mode="json")
+                                for p in brief.sample_postings],
             "markdown": brief_to_markdown(brief)}
 
 
@@ -406,6 +409,31 @@ h2{font-size:1.32rem;letter-spacing:-.02em;line-height:1.25}
   color:#bbf7d0;transition:all .3s var(--ease);cursor:default}
 .tag:hover{transform:translateY(-2px) scale(1.04);
   background:rgba(61,220,151,.17)}
+/* sample postings */
+.samples{grid-column:span 12}
+.sample-list{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:4px}
+.sample{display:flex;gap:14px;align-items:flex-start;padding:16px 17px;
+  border-radius:19px;background:rgba(0,0,0,.25);border:1px solid var(--line);
+  transition:all .35s var(--ease)}
+.sample:hover{transform:translateY(-3px);border-color:var(--line2);
+  background:rgba(0,0,0,.38)}
+.sample .rank{width:30px;height:30px;flex:none;border-radius:10px;display:grid;
+  place-items:center;font-weight:800;font-size:.85rem;color:#04150e;
+  background:var(--grad)}
+.sample .body{flex:1;min-width:0}
+.sample .t{font-weight:700;font-size:.99rem;line-height:1.35}
+.sample .t a{color:var(--ink);text-decoration:none;
+  border-bottom:1px dashed rgba(61,220,151,.55);transition:color .25s}
+.sample .t a:hover{color:#6ee7b7}
+.sample .meta{color:var(--muted);font-size:.87rem;margin-top:4px}
+.sample .pay{margin-top:8px;display:inline-block;padding:3px 11px;
+  border-radius:999px;font-size:.79rem;font-weight:700;color:#a7f3d0;
+  background:rgba(61,220,151,.1);border:1px solid rgba(61,220,151,.35)}
+.sample .pay.none{color:var(--faint);background:rgba(255,255,255,.04);
+  border-color:var(--line)}
+.sample .pay.pred{color:#fde68a;background:rgba(251,191,36,.09);
+  border-color:rgba(251,191,36,.4)}
+@media(max-width:900px){.sample-list{grid-template-columns:1fr}}
 /* run notes + markdown */
 .notes-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
   gap:14px;margin-top:6px}
@@ -668,6 +696,23 @@ const AVATAR_BG = ['linear-gradient(135deg,#6ee7b7,#38bdf8)',
   'linear-gradient(135deg,#fda4af,#fbbf24)'];
 const initials = name => name.split(/\s+/).filter(Boolean)
   .slice(0,2).map(w => w[0].toUpperCase()).join('') || '?';
+const fmtDate = iso => {
+  if (!iso) return 'date unknown';
+  const d = new Date(iso);
+  return isNaN(d) ? String(iso).slice(0,10)
+    : d.toLocaleDateString('en-IN',
+        {day:'numeric', month:'short', year:'numeric'});
+};
+function payPill(p, cur){
+  if (!p.salary_min && !p.salary_max)
+    return '<span class="pay none">Salary not disclosed</span>';
+  const lo = fmtNum(p.salary_min || p.salary_max);
+  const hi = fmtNum(p.salary_max || p.salary_min);
+  const range = lo === hi ? `${cur}${lo}` : `${cur}${lo}–${cur}${hi}`;
+  return p.salary_predicted
+    ? `<span class="pay pred">${range} / yr · predicted, not disclosed</span>`
+    : `<span class="pay">${range} / year</span>`;
+}
 
 function countUp(el, target){
   const t0 = performance.now(), dur = 1100;
@@ -798,6 +843,29 @@ function showBrief(data){
     <div class="row"><div class="k">Lead with these skills</div>
       <div class="tagcloud">${(b.recommendations?.top_skills || [])
         .map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div></div>
+  </section>
+
+  <section class="card samples reveal">
+    <div class="eyebrow"><span class="ic">☰</span> Sample postings analysed</div>
+    <p class="sub" style="margin:-4px 0 14px">Showing
+      ${(data.sample_postings || b.sample_postings || []).length} of
+      ${fmtNum(s.total_postings)} postings the numbers above came from,
+      most recent first.${demo ? ' These are demo fixtures.' :
+      ' Click a title to open the real posting.'}</p>
+    ${(data.sample_postings || b.sample_postings || []).length ? `
+    <div class="sample-list">
+      ${(data.sample_postings || b.sample_postings).map((p,i) => `
+      <div class="sample"><span class="rank">${i+1}</span>
+        <div class="body">
+          <div class="t">${p.url && /^https?:\/\//.test(p.url)
+            ? `<a href="${esc(p.url)}" target="_blank"
+                 rel="noopener noreferrer">${esc(p.title)} ↗</a>`
+            : esc(p.title)}</div>
+          <div class="meta">${esc(p.company)}${p.location
+            ? ' · ' + esc(p.location) : ''} · ${fmtDate(p.created)}</div>
+          ${payPill(p, cur)}
+        </div></div>`).join('')}
+    </div>` : '<p class="sub">No postings were found for this run.</p>'}
   </section>
 
   <section class="card notes reveal">

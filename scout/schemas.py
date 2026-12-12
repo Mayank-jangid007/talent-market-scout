@@ -95,6 +95,23 @@ class Outlook(str, Enum):
     hard_to_fill = "Hard to fill"
 
 
+class SamplePosting(BaseModel):
+    """One analysed posting shown as evidence in the brief (max 10).
+
+    Only the fields a reader needs to verify the brief: what the job is,
+    who posted it, where, when, advertised pay (if any) and the link.
+    """
+
+    title: str
+    company: str = "Unknown"
+    location: str = ""
+    salary_min: Optional[float] = None       # annual, local currency
+    salary_max: Optional[float] = None
+    salary_predicted: bool = False           # guessed by Adzuna, not disclosed
+    created: Optional[str] = None            # ISO date string
+    url: str = ""
+
+
 class RunNotes(BaseModel):
     questions_asked: list[str] = []
     answers_given: list[str] = []
@@ -114,3 +131,4 @@ class MarketBrief(BaseModel):
     outlook_reason: str
     stats: MarketStats
     run_notes: RunNotes
+    sample_postings: list[SamplePosting] = []   # up to 10, evidence
