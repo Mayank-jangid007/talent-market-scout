@@ -170,5 +170,7 @@ document.getElementById('run-form').onsubmit = async (e) => {
 
 
 @app.get("/", response_class=HTMLResponse)
+@app.get("/api/index.py", response_class=HTMLResponse,
+         include_in_schema=False)
 def index():
     return PAGE
