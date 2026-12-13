@@ -51,8 +51,14 @@ Keys (both optional to *run*, required for live quality):
 
 - `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` — free from
   https://developer.adzuna.com/
-- `OPENAI_API_KEY` — for tool-calling decisions, skill extraction and
-  brief wording. Without it, rule-based fallbacks keep the agent working.
+- `GEMINI_API_KEY` — primary LLM provider (free key from Google AI
+  Studio, https://aistudio.google.com/apikey; `GOOGLE_API_KEY` also
+  works). Used for tool-calling decisions, skill extraction and brief
+  wording. Model defaults to `gemini-3.8-flash`, override with
+  `GEMINI_MODEL`.
+- `OPENAI_API_KEY` — alternative provider, used only if no Gemini key
+  is set. With no LLM key at all, rule-based fallbacks keep the agent
+  working.
 
 ## Run
 
@@ -89,8 +95,10 @@ them):
 
 - `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` — required for live postings;
   without them the UI falls back to labelled offline demo data.
-- `OPENAI_API_KEY` (optional) — enables LLM tool-calling / skill
-  extraction / wording polish; rule-based fallbacks run without it.
+- `GEMINI_API_KEY` (optional) — enables LLM tool-calling / skill
+  extraction / wording polish via Gemini (`GOOGLE_API_KEY` also works;
+  `OPENAI_API_KEY` is the fallback provider). Rule-based fallbacks run
+  with no LLM key.
 
 Note: the checkpointer is in memory, so a paused run lives in one warm
 serverless instance — fine for a demo, a persistent checkpointer would

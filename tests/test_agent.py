@@ -369,3 +369,56 @@ def test_web_page_has_json_brief_actions():
     assert "Full brief as JSON" in PAGE
     assert "download-json" in PAGE and "copy-json" in PAGE
     assert "fmtMoney" in PAGE  # currency-aware grouping, not always en-IN
+
+
+# --- LLM provider selection (env-based; dummy keys, no API calls) ---
+
+def _clear_llm_env(monkeypatch):
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_MODEL",
+                 "OPENAI_API_KEY", "OPENAI_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_no_llm_key_means_fallback(monkeypatch):
+    from scout import config
+    _clear_llm_env(monkeypatch)
+    assert config.llm_provider() is None
+    assert config.has_llm() is False
+    assert config.get_llm() is None
+
+
+def test_gemini_key_selects_gemini(monkeypatch):
+    from scout import config
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    assert config.llm_provider() == "gemini"
+    llm = config.get_llm()
+    assert type(llm).__name__ == "ChatGoogleGenerativeAI"
+    assert llm.model == "gemini-3.8-flash"
+
+
+def test_google_api_key_alias_and_model_override(monkeypatch):
+    from scout import config
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("GOOGLE_API_KEY", "dummy")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    assert config.llm_provider() == "gemini"
+    assert config.get_llm().model == "gemini-3.5-flash-lite"
+
+
+def test_gemini_wins_over_openai(monkeypatch):
+    from scout import config
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    assert config.llm_provider() == "gemini"
+
+
+def test_openai_only_still_works(monkeypatch):
+    from scout import config
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    assert config.llm_provider() == "openai"
+    llm = config.get_llm()
+    assert type(llm).__name__ == "ChatOpenAI"
+    assert llm.model_name == "gpt-4o-mini"

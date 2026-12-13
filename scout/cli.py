@@ -95,7 +95,8 @@ def main() -> None:
         print("No Adzuna keys in .env — running with --mock fixtures instead.")
         args.mock = True
     if not has_llm():
-        print("No OPENAI_API_KEY — using rule-based fallbacks (still works).")
+        print("No LLM key (GEMINI_API_KEY / OPENAI_API_KEY) — "
+              "using rule-based fallbacks (still works).")
 
     request = HiringRequest(role=args.role, location=args.location,
                             seniority=args.seniority, work_mode=args.work_mode,
