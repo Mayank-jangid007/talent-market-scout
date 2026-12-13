@@ -9,6 +9,34 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+# Words that must keep their canonical casing in titles/locations.
+_CANONICAL_WORDS = {
+    "sql": "SQL", "hr": "HR", "qa": "QA", "ml": "ML", "ai": "AI",
+    "pm": "PM", "cto": "CTO", "ceo": "CEO", "seo": "SEO", "ui": "UI",
+    "ux": "UX", "ios": "iOS", "etl": "ETL", "sre": "SRE",
+    "devops": "DevOps", "sde": "SDE", "api": "API", "aws": "AWS",
+    "gcp": "GCP", "usa": "USA", "uk": "UK",
+}
+
+
+def normalise_title(text: str) -> str:
+    """Tidy user-typed casing: 'software Engineer' -> 'Software Engineer'.
+
+    Plain str.title() would break acronyms ('SQL' -> 'Sql', 'iOS' ->
+    'Ios'), so known acronyms keep their canonical form and words the
+    user already mixed-cased (e.g. 'McKinsey') are left alone.
+    """
+    words = []
+    for word in (text or "").split():
+        canonical = _CANONICAL_WORDS.get(word.lower().strip(".,"))
+        if canonical:
+            words.append(canonical)
+        elif word.islower() or word.isupper():
+            words.append(word.capitalize())
+        else:
+            words.append(word)
+    return " ".join(words)
+
 
 class HiringRequest(BaseModel):
     """What the user asked for (Step 1: intake)."""

@@ -6,7 +6,7 @@ retry loop, brief) without API keys. Real runs use Adzuna via tools.py.
 
 from datetime import datetime, timedelta, timezone
 
-from .schemas import Posting
+from .schemas import Posting, normalise_title
 
 _COMPANIES = ["Acme Analytics", "DataWorks", "FinEdge", "CloudNine",
               "RetailIQ", "HealthMetrics", "LogiTrack", "EduSpark"]
@@ -27,7 +27,7 @@ def mock_postings(role: str, location: str, count: int = 30) -> list[Posting]:
         salary = 600_000 + (i % 10) * 80_000  # INR/year spread
         postings.append(Posting(
             id=f"mock-{i}",
-            title=f"{role.title()} — Team {i % 6}" + (" (Senior)" if i % 5 == 0 else ""),
+            title=f"{normalise_title(role)} — Team {i % 6}" + (" (Senior)" if i % 5 == 0 else ""),
             company=_COMPANIES[i % len(_COMPANIES)],
             location=location,
             description=(f"We are hiring a {role} in {location}. "

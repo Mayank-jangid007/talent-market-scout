@@ -343,3 +343,29 @@ def test_relevance_filter_drops_unrelated():
     # Garbage keyword: drop everything, never count unrelated postings.
     for role in ("g", "xyz", "asdfgh", "g Engineer", "job", ""):
         assert filter_relevant(postings, role) == [], role
+
+
+def test_money_grouping_matches_currency():
+    """USD uses Western grouping, INR Indian grouping (13 Dec bug)."""
+    from scout.brief import _money
+    assert _money(1020000, "USD") == "USD 1,020,000"
+    assert _money(1020000, "INR") == "INR 10,20,000"
+    assert _money(1450000, "INR") == "INR 14,50,000"
+    assert _money(None, "USD") == "not disclosed"
+
+
+def test_title_casing_normalised():
+    """Typed casing never reaches the heading (13 Dec bug)."""
+    from scout.schemas import normalise_title
+    assert normalise_title("software Engineer") == "Software Engineer"
+    assert normalise_title("austin") == "Austin"
+    assert normalise_title("sql developer") == "SQL Developer"
+    assert normalise_title("iOS developer") == "iOS Developer"
+
+
+def test_web_page_has_json_brief_actions():
+    """Assessment wants JSON + Markdown; page must offer both."""
+    from scout.web import PAGE
+    assert "Full brief as JSON" in PAGE
+    assert "download-json" in PAGE and "copy-json" in PAGE
+    assert "fmtMoney" in PAGE  # currency-aware grouping, not always en-IN

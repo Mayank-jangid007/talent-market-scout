@@ -577,7 +577,7 @@ footer b{color:var(--muted)}
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let threadId = null, wasMock = false, seniority = '', workMode = '', lastMarkdown = '';
+let threadId = null, wasMock = false, seniority = '', workMode = '', lastMarkdown = '', lastJson = '';
 let adzunaReady = null;
 
 /* reveal-on-scroll */
@@ -720,11 +720,17 @@ function showClarify(data){
 }
 
 const fmtNum = n => n == null ? '—'
-  : Math.round(n).toLocaleString('en-IN');
-function currencyOf(brief){
+  : Math.round(n).toLocaleString('en-US');
+/* Money uses the grouping its currency uses: INR gets Indian
+   grouping (10,20,000), USD/GBP/EUR get Western (1,020,000). */
+const fmtMoney = (n, code) => n == null ? '—'
+  : Math.round(n).toLocaleString(code === 'INR' ? 'en-IN' : 'en-US');
+const CUR_ICON = {INR:'₹', USD:'$', GBP:'£', EUR:'€',
+                  AUD:'$', CAD:'$', SGD:'$', AED:'د.إ'};
+function currencyCodeOf(brief){
   const m = (brief.recommendations?.salary_band || '')
     .match(/\b(INR|USD|GBP|EUR|AUD|CAD|SGD|AED)\b/);
-  return m ? m[1] + ' ' : '';
+  return m ? m[1] : '';
 }
 const AVATAR_BG = ['#34d399','#fbbf24','#a78bfa','#38bdf8','#fb7185'];
 const initials = name => name.split(/\s+/).filter(Boolean)
@@ -736,11 +742,12 @@ const fmtDate = iso => {
     : d.toLocaleDateString('en-IN',
         {day:'numeric', month:'short', year:'numeric'});
 };
-function payPill(p, cur){
+function payPill(p, code){
   if (!p.salary_min && !p.salary_max)
     return '<span class="pay none">Salary not disclosed</span>';
-  const lo = fmtNum(p.salary_min || p.salary_max);
-  const hi = fmtNum(p.salary_max || p.salary_min);
+  const cur = code ? code + ' ' : '';
+  const lo = fmtMoney(p.salary_min || p.salary_max, code);
+  const hi = fmtMoney(p.salary_max || p.salary_min, code);
   const range = lo === hi ? `${cur}${lo}` : `${cur}${lo}–${cur}${hi}`;
   return p.salary_predicted
     ? `<span class="pay pred">${range} / yr · predicted, not disclosed</span>`
@@ -759,9 +766,11 @@ function countUp(el, target){
 
 function showBrief(data){
   hideStatus(); setBusy(false);
-  const b = data.brief, s = b.stats || {}, cur = currencyOf(b);
+  const b = data.brief, s = b.stats || {}, code = currencyCodeOf(b);
+  const cur = code ? code + ' ' : '';
   const demo = wasMock || !!data.mock;
   lastMarkdown = data.markdown || '';
+  lastJson = JSON.stringify(data.brief, null, 2);
   const outlookCls = b.hiring_outlook === 'Favourable' ? 'good'
     : b.hiring_outlook === 'Hard to fill' ? 'hot' : 'warn';
   const skills = (s.top_skills || []).slice(0, 8);
@@ -803,9 +812,9 @@ function showBrief(data){
   </section>
 
   <section class="card salary reveal">
-    <div class="eyebrow"><span class="ic">₹</span> Pay — advertised salaries only</div>
+    <div class="eyebrow"><span class="ic">${CUR_ICON[code] || '¤'}</span> Pay — advertised salaries only</div>
     ${hasSalary ? `
-    <div class="big">${cur}${fmtNum(s.salary_median)}<span
+    <div class="big">${cur}${fmtMoney(s.salary_median, code)}<span
       style="font-size:.42em;color:var(--muted)"> / year median</span></div>
     <div class="band">
       <div class="band-track">
@@ -814,10 +823,10 @@ function showBrief(data){
              title="Median"></div>
       </div>
       <div class="band-labels">
-        <span>25th percentile<br><b>${cur}${fmtNum(bandLo)}</b></span>
+        <span>25th percentile<br><b>${cur}${fmtMoney(bandLo, code)}</b></span>
         <span style="text-align:center">middle 50% of disclosed pay</span>
         <span style="text-align:right">75th percentile<br>
-          <b>${cur}${fmtNum(bandHi)}</b></span>
+          <b>${cur}${fmtMoney(bandHi, code)}</b></span>
       </div>
     </div>` : `<h2>No disclosed salaries</h2>
       <p class="sub">None of these postings advertised pay, so the agent
@@ -895,7 +904,7 @@ function showBrief(data){
             : esc(p.title)}</div>
           <div class="meta">${esc(p.company)}${p.location
             ? ' · ' + esc(p.location) : ''} · ${fmtDate(p.created)}</div>
-          ${payPill(p, cur)}
+          ${payPill(p, code)}
         </div></div>`).join('')}
     </div>` : '<p class="sub">No postings were found for this run.</p>'}
   </section>
@@ -924,9 +933,15 @@ function showBrief(data){
       <summary>Full brief as Markdown <span class="chev">▾</span></summary>
       <pre id="md-pre"></pre>
     </details>
+    <details class="md">
+      <summary>Full brief as JSON <span class="chev">▾</span></summary>
+      <pre id="json-pre"></pre>
+    </details>
     <div class="actions">
       <button class="btn ghost" id="copy-md">Copy Markdown brief</button>
       <button class="btn ghost" id="download-md">Download .md</button>
+      <button class="btn ghost" id="copy-json">Copy JSON brief</button>
+      <button class="btn ghost" id="download-json">Download .json</button>
       <button class="btn ghost" id="again">Scout another market ↑</button>
     </div>
   </section>`;
@@ -934,6 +949,7 @@ function showBrief(data){
   const box = $('#results');
   box.classList.add('show');
   $('#md-pre').textContent = lastMarkdown;
+  $('#json-pre').textContent = lastJson;
   watchReveals(box);
   /* animate bars + counters once visible */
   requestAnimationFrame(() => setTimeout(() => {
@@ -955,6 +971,19 @@ function showBrief(data){
     a.href = URL.createObjectURL(new Blob([lastMarkdown],
       {type:'text/markdown'}));
     a.download = 'talent-market-brief.md'; a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  $('#copy-json').onclick = async e => {
+    try { await navigator.clipboard.writeText(lastJson);
+      e.target.textContent = 'Copied ✓';
+    } catch { e.target.textContent = 'Copy failed — open JSON above'; }
+    setTimeout(() => e.target.textContent = 'Copy JSON brief', 2200);
+  };
+  $('#download-json').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([lastJson],
+      {type:'application/json'}));
+    a.download = 'talent-market-brief.json'; a.click();
     URL.revokeObjectURL(a.href);
   };
   $('#again').onclick = () =>

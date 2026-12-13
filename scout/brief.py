@@ -9,9 +9,11 @@ via structured output; it never invents numbers because the stats are
 passed in and the deterministic fallback produces the same shape.
 """
 
+import re
+
 from .schemas import (Confidence, HiringRequest, Insight, MarketBrief,
                       MarketStats, Outlook, Posting, Recommendations,
-                      RunNotes, SamplePosting)
+                      RunNotes, SamplePosting, normalise_title)
 
 
 def confidence_for(postings: int) -> Confidence:
@@ -43,8 +45,29 @@ def decide_outlook(stats: MarketStats) -> tuple[Outlook, str]:
         "market; standard pay should be competitive.")
 
 
+def _indian_grouping(value: float) -> str:
+    """1020000 -> '10,20,000' (lakh/crore grouping used for INR)."""
+    digits = str(int(round(value)))
+    if len(digits) <= 3:
+        return digits
+    head, tail = digits[:-3], digits[-3:]
+    parts = []
+    while len(head) > 2:
+        parts.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        parts.insert(0, head)
+    return ",".join(parts + [tail])
+
+
 def _money(value, currency: str) -> str:
-    return f"{currency} {value:,.0f}" if value else "not disclosed"
+    """Format pay in the grouping its currency uses: INR gets Indian
+    grouping (10,20,000), USD/GBP/EUR get Western (1,020,000)."""
+    if not value:
+        return "not disclosed"
+    grouped = (_indian_grouping(value) if currency == "INR"
+               else f"{value:,.0f}")
+    return f"{currency} {grouped}"
 
 
 def sample_postings(postings: list[Posting],
@@ -118,7 +141,7 @@ def build_brief(request: HiringRequest, stats: MarketStats,
             f"Hiring outlook is {outlook.value.lower()}: {reason}"),
         insights=insights,
         recommendations=Recommendations(
-            suggested_title=request.role.title(),
+            suggested_title=normalise_title(request.role),
             salary_band=salary_band,
             top_skills=top_skill_names),
         hiring_outlook=outlook,
@@ -181,8 +204,9 @@ def brief_to_markdown(brief: MarketBrief) -> str:
         f"- Lead skills: {', '.join(rec.top_skills) or 'n/a'}",
     ]
     if brief.sample_postings:
-        currency = ("INR" if "INR" in rec.salary_band else
-                    "USD" if "USD" in rec.salary_band else "")
+        match = re.search(r"\b(INR|USD|GBP|EUR|AUD|CAD|SGD|AED)\b",
+                          rec.salary_band)
+        currency = match.group(1) if match else ""
         lines += ["", "## Sample postings analysed",
                   f"Showing {len(brief.sample_postings)} of "
                   f"{brief.stats.total_postings} postings analysed "

@@ -20,7 +20,8 @@ from langgraph.types import interrupt
 from .analysis import analyse
 from .brief import build_brief
 from .config import get_llm
-from .schemas import HiringRequest, Posting, RunNotes, SearchPlan
+from .schemas import (HiringRequest, Posting, RunNotes, SearchPlan,
+                      normalise_title)
 from .state import ScoutState
 from .tools import JobsAPIError, dedupe, filter_relevant, search_jobs
 
@@ -113,8 +114,10 @@ def guess_country(request: HiringRequest) -> str:
 def intake(state: ScoutState) -> dict:
     """Step 1: normalise the request and start clean counters."""
     request = state["request"]
-    request.role = request.role.strip()
-    request.location = request.location.strip()
+    # Tidy casing once at intake ('software engineer' -> 'Software
+    # Engineer') so headings/summaries never echo raw typed casing.
+    request.role = normalise_title(request.role.strip())
+    request.location = normalise_title(request.location.strip())
     request.seniority = _normalise_seniority(request.seniority)
     return {"request": request, "fetch_attempts": 0, "postings": [],
             "fetch_errors": [], "assumptions": [],
@@ -216,7 +219,7 @@ def clarify(state: ScoutState) -> dict:
             continue
         if "which role" in q:
             if _role_answer_ok(answer):
-                request.role = answer
+                request.role = normalise_title(answer)
             else:
                 assumptions.append(
                     f"Role answer '{answer}' still unclear; asking again.")
@@ -226,9 +229,9 @@ def clarify(state: ScoutState) -> dict:
                     f"Role answer '{answer}' still unclear; asking again.")
             elif len(answer.split()) > 1 \
                     or answer.lower() in request.role.lower():
-                request.role = answer  # full title given, use as-is
+                request.role = normalise_title(answer)  # full title given
             else:
-                request.role = f"{answer} {request.role}"
+                request.role = normalise_title(f"{answer} {request.role}")
         elif "which city" in q:
             if answer.lower() in ("whole region", "all", "anywhere"):
                 assumptions.append("User chose whole-region search.")
@@ -238,7 +241,7 @@ def clarify(state: ScoutState) -> dict:
                     f"Location answer '{answer}' still unclear; "
                     "asking again.")
             else:
-                request.location = answer
+                request.location = normalise_title(answer)
         elif "seniority" in q:
             seniority = _normalise_seniority(answer)
             if seniority:
@@ -374,6 +377,12 @@ def brief_node(state: ScoutState) -> dict:
             f"Only {len(state.get('postings', []))} postings found after "
             f"{state.get('fetch_attempts', 0)} attempt(s); brief is directional.")
     assumptions.extend(state.get("fetch_errors", []))
+    if state["request"].work_mode in ("hybrid", "on-site", "onsite"):
+        # Adzuna has no hybrid/on-site filter; say so instead of
+        # pretending the results were filtered by work mode.
+        assumptions.append(
+            f"Work mode '{state['request'].work_mode}' noted but not "
+            "filtered: the jobs API has no hybrid/on-site filter.")
     request = state["request"]
     if not request.country and state.get("plan"):
         request.country = state["plan"].country  # for currency labelling
